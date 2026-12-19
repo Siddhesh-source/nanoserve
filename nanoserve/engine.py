@@ -31,6 +31,7 @@ class ModelBatchItem:
     token_ids: Tuple[int, ...]
     block_table: Tuple[int, ...]
     sequence_length: int
+    sampler: Optional[Sampler] = None
 
 
 class InferenceBackend(Protocol):
@@ -101,7 +102,14 @@ class HuggingFaceBackend:
             past_key_values=past_key_values,
             use_cache=True,
         )
-        tokens = self.sampler.sample(outputs.logits[:, -1, :])
+        tokens = torch.stack(
+            [
+                (item.sampler or self.sampler)
+                .sample(outputs.logits[row : row + 1, -1, :])
+                .reshape(())
+                for row, item in enumerate(batch)
+            ]
+        )
         for row, item in enumerate(batch):
             compact_past = self._compact_past(
                 outputs.past_key_values, row, lengths[row], max_length
@@ -262,6 +270,7 @@ class _Request:
     max_new_tokens: int
     eos_token_id: Optional[int]
     enqueued_at: float
+    sampler: Optional[Sampler] = None
     phase: RequestPhase = RequestPhase.WAITING
     prefill_position: int = 0
     generated_tokens: List[int] = field(default_factory=list)
@@ -314,6 +323,7 @@ class PrefillDecodeScheduler:
         request_id: Optional[str] = None,
         eos_token_id: Optional[int] = None,
         enqueued_at: Optional[float] = None,
+        sampler: Optional[Sampler] = None,
     ) -> str:
         """Queue an inference request without allocating cache blocks yet.
 
@@ -339,6 +349,7 @@ class PrefillDecodeScheduler:
                 max_new_tokens=max_new_tokens,
                 eos_token_id=eos_token_id,
                 enqueued_at=perf_counter() if enqueued_at is None else enqueued_at,
+                sampler=sampler,
             )
         )
         return resolved_id
@@ -588,6 +599,7 @@ class PrefillDecodeScheduler:
             token_ids=tuple(token_ids),
             block_table=self.cache.get_block_table(request.request_id),
             sequence_length=request.prefill_position + len(request.generated_tokens),
+            sampler=request.sampler,
         )
 
     def _find_request(self, request_id: str) -> _Request:
