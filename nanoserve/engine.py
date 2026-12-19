@@ -106,6 +106,7 @@ class HuggingFaceBackend:
             past_key_values=past_key_values,
             use_cache=True,
         )
+        legacy_past = self._as_legacy_past(outputs.past_key_values)
         tokens = torch.stack(
             [
                 (item.sampler or self.sampler)
@@ -115,9 +116,7 @@ class HuggingFaceBackend:
             ]
         )
         for row, item in enumerate(batch):
-            compact_past = self._compact_past(
-                outputs.past_key_values, row, lengths[row], max_length
-            )
+            compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
             self._write_new_kv(item, compact_past, 1)
         return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
@@ -252,7 +251,9 @@ class HuggingFaceBackend:
                 past_key_values=past,
                 use_cache=True,
             )
-            self._write_new_kv(item, outputs.past_key_values, len(item.token_ids))
+            self._write_new_kv(
+                item, self._as_legacy_past(outputs.past_key_values), len(item.token_ids)
+            )
             return
 
         past_by_request = self._past_batch_from_cache(batch)
@@ -284,12 +285,25 @@ class HuggingFaceBackend:
             past_key_values=past_key_values,
             use_cache=True,
         )
+        legacy_past = self._as_legacy_past(outputs.past_key_values)
         for row, item in enumerate(batch):
             row_past = tuple(
-                (keys[row : row + 1], values[row : row + 1])
-                for keys, values in outputs.past_key_values
+                (keys[row : row + 1], values[row : row + 1]) for keys, values in legacy_past
             )
             self._write_new_kv(item, row_past, len(item.token_ids))
+
+    @staticmethod
+    def _as_legacy_past(past_key_values: Any) -> Tuple[Tuple[torch.Tensor, torch.Tensor], ...]:
+        """Normalize legacy and modern Transformers cache containers."""
+
+        if hasattr(past_key_values, "to_legacy_cache"):
+            past_key_values = past_key_values.to_legacy_cache()
+        if isinstance(past_key_values, (tuple, list)):
+            return tuple((layer[0], layer[1]) for layer in past_key_values)
+        layers = getattr(past_key_values, "layers", None)
+        if layers is not None:
+            return tuple((layer.keys, layer.values) for layer in layers)
+        raise TypeError("Hugging Face backend requires a supported cache container")
 
     @staticmethod
     def _compact_past(
@@ -341,8 +355,7 @@ class HuggingFaceBackend:
         ]
 
     def _write_new_kv(self, item: ModelBatchItem, past_key_values: Any, token_count: int) -> None:
-        if not isinstance(past_key_values, (tuple, list)):
-            raise TypeError("Hugging Face backend requires tuple-style past_key_values")
+        past_key_values = HuggingFaceBackend._as_legacy_past(past_key_values)
         for layer_idx, layer_past in enumerate(past_key_values):
             if len(layer_past) != 2:
                 raise ValueError("Each past_key_values layer must contain key and value")
