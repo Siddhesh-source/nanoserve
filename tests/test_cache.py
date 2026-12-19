@@ -41,6 +41,20 @@ def test_reserved_capacity_allows_growth_without_new_allocation(
     assert cache.allocated_blocks == allocated_before
 
 
+def test_append_after_overreservation_does_not_consume_free_blocks(
+    cache: PagedKVCache,
+) -> None:
+    """Growing within a pre-reserved allocation must never use a negative delta."""
+
+    cache.allocate_sequence("seq", num_tokens=0, reserved_tokens=8)
+    free_before = cache.free_blocks
+
+    cache.append_tokens("seq", 1)
+
+    assert cache.free_blocks == free_before
+    assert cache.get_num_tokens("seq") == 1
+
+
 def test_release_returns_blocks_for_reuse(cache: PagedKVCache) -> None:
     blocks = cache.allocate_sequence("seq", num_tokens=8)
     cache.release_sequence("seq")
@@ -87,6 +101,23 @@ def test_read_batch_uses_block_tables_and_reports_lengths(cache: PagedKVCache) -
     assert torch.equal(keys[0, :5], first_keys)
     assert torch.equal(values[1, :2], second_keys + 1)
     assert torch.equal(keys[1, 2:], torch.zeros_like(keys[1, 2:]))
+
+
+def test_gather_blocks_preserves_physical_block_layout(cache: PagedKVCache) -> None:
+    """Direct attention receives blocks in table order without compacting them."""
+
+    cache.allocate_sequence("first", num_tokens=5)
+    cache.allocate_sequence("second", num_tokens=2)
+    first_keys = torch.arange(30, dtype=torch.float32).reshape(5, 2, 3)
+    second_keys = torch.arange(12, dtype=torch.float32).reshape(2, 2, 3) + 100
+    cache.write("first", 0, 0, first_keys, first_keys + 1)
+    cache.write("second", 0, 0, second_keys, second_keys + 1)
+
+    keys, values, lengths = cache.gather_blocks(("first", "second"), 0)
+
+    assert lengths == (5, 2)
+    assert torch.equal(keys[0].reshape(-1, 2, 3)[:5], first_keys)
+    assert torch.equal(values[1].reshape(-1, 2, 3)[:2], second_keys + 1)
 
 
 def test_cache_metrics_separate_logical_reserved_and_padding_tokens(

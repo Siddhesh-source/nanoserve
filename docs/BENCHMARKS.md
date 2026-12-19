@@ -14,6 +14,7 @@ numbers do not prove.
 | Real model | GPU continuous versus static batching | RTX 3050, CUDA, real Hugging Face model | [Real GPU throughput](benchmarks/real-gpu-throughput.md) |
 | Integration | Prefill/decode/cache smoke path | Real CUDA model execution and cleanup checks | [Integrated inference](benchmarks/integrated-inference.md) |
 | Cache authority | Paged-cache-backed model KV reconstruction | Mixed-length lifecycle and real CUDA smoke | [Authoritative paged KV](benchmarks/authoritative-paged-kv.md) |
+| Attention kernel | Direct paged versus compact reference attention | Fixed-seed tensor microbenchmark at 1/4/16/32 rows | [Direct paged attention](benchmarks/direct-paged-attention.md) |
 
 ## Reproduction commands
 
@@ -29,6 +30,9 @@ python -m benchmarks.throughput --output-dir results
 
 # Real Hugging Face GPU comparison
 python -m benchmarks.real_throughput --device cuda --output-dir results
+
+# Direct paged-attention microbenchmark
+python -m benchmarks.paged_attention --device cuda --output-dir results
 ```
 
 ## Interpretation rule

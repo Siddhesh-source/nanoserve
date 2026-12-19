@@ -1,0 +1,25 @@
+# NanoServe tested dependency matrix
+#
+# These are direct dependency pins, not a transitive lockfile. Update a pin
+# only after the local Black, flake8, full pytest, and RTX 3050 correctness
+# gates pass. CI consumes this file through requirements.txt.
+
+torch==2.7.1
+transformers==4.41.2
+fastapi==0.110.0
+uvicorn==0.28.0
+pydantic==2.13.4
+numpy==1.26.4
+triton==3.3.1
+pytest==9.0.2
+pytest-cov==6.0.0
+pytest-asyncio==0.21.1
+black==26.10.1
+flake8==6.1.0
+mypy==1.7.1
+pre-commit==4.4.0
+matplotlib==3.10.0
+pandas==2.1.4
+psutil==7.1.3
+openai==2.37.0
+httpx==0.28.1

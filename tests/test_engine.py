@@ -5,7 +5,13 @@ import torch
 from types import SimpleNamespace
 
 from nanoserve.cache import KVCacheConfig, PagedKVCache
-from nanoserve.engine import HuggingFaceBackend, PrefillDecodeScheduler, RequestPhase
+from nanoserve.engine import (
+    HuggingFaceBackend,
+    ModelBatchItem,
+    PrefillDecodeScheduler,
+    RequestPhase,
+)
+from nanoserve.model import Model
 
 
 class FakeBackend:
@@ -192,3 +198,65 @@ def test_hugging_face_backend_decodes_multiple_requests_in_one_forward() -> None
     assert second in scheduler._terminal
     assert backend.model.model.batch_sizes[:2] == [2, 2]
     assert not hasattr(backend, "_past_key_values")
+
+
+def test_gpt_neox_decode_reads_paged_blocks_without_compacting() -> None:
+    """The GPT-NeoX path should decode from block storage directly."""
+
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from nanoserve.sampling import greedy_sample
+
+    model_name = "hf-internal-testing/tiny-random-GPTNeoXForCausalLM"
+    hf_model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float32).eval()
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    prompt = tokenizer.encode("Paged attention", return_tensors="pt")
+    wrapped = Model(hf_model, tokenizer, hf_model.config, "cpu")
+    cache = PagedKVCache(
+        KVCacheConfig(
+            32,
+            2,
+            hf_model.config.num_hidden_layers,
+            hf_model.config.num_attention_heads,
+            hf_model.config.hidden_size // hf_model.config.num_attention_heads,
+            dtype=torch.float32,
+        )
+    )
+    backend = HuggingFaceBackend(wrapped, cache)
+    cache.allocate_sequence("request", reserved_tokens=prompt.shape[1] + 1)
+    cache.append_tokens("request", prompt.shape[1])
+    backend.prefill(
+        (ModelBatchItem("request", tuple(prompt[0].tolist()), cache.get_block_table("request"), 0),)
+    )
+    cache.append_tokens("request", 1)
+
+    def fail_if_compacted(*_args, **_kwargs):
+        raise AssertionError("decode attempted compact KV reconstruction")
+
+    cache.read_batch = fail_if_compacted
+    result = backend.decode(
+        (
+            ModelBatchItem(
+                "request",
+                (int(prompt[0, -1]),),
+                cache.get_block_table("request"),
+                prompt.shape[1],
+            ),
+        )
+    )
+    expected = greedy_sample(hf_model(prompt).logits[:, -1, :]).item()
+    assert result["request"] == expected
+
+
+def test_gpt_neox_rotary_embedding_resolution_is_version_tolerant() -> None:
+    """Rotary ownership changes must not force a compact fallback or crash decode."""
+
+    sentinel = object()
+
+    class LazyAttention:
+        def _init_rope(self):
+            self.rotary_emb = sentinel
+
+    class Transformer:
+        rotary_emb = None
+
+    assert HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer()) is sentinel
