@@ -59,7 +59,7 @@ TEST_PROMPTS = [
     "The sum of the first ten integers is",
     "Explain recursion in one sentence:",
     "SELECT * FROM users WHERE id = 1;",
-    "{\"name\": \"NanoServe\", \"version\":",
+    '{"name": "NanoServe", "version":',
     "Roses are red, violets are",
     "The rain in Spain",
     "A quiet library at midnight",
@@ -196,9 +196,9 @@ class TestGreedyCorrectness:
         assert nano_logits.shape == ref_logits.shape
 
         # Check logits are close (allow small numerical differences)
-        assert torch.allclose(nano_logits, ref_logits, rtol=1e-4, atol=1e-5), (
-            "Logits don't match reference within tolerance"
-        )
+        assert torch.allclose(
+            nano_logits, ref_logits, rtol=1e-4, atol=1e-5
+        ), "Logits don't match reference within tolerance"
 
     def test_batch_correctness(self, nanoserve_model, reference_model):
         """Test batch processing matches reference."""
@@ -222,9 +222,9 @@ class TestGreedyCorrectness:
             ref_outputs = ref_model(input_ids, attention_mask=attention_mask)
             ref_tokens = greedy_sample(ref_outputs.logits[:, -1, :])
 
-        assert torch.equal(nano_tokens, ref_tokens), (
-            "Batch tokens don't match reference"
-        )
+        assert torch.equal(
+            nano_tokens, ref_tokens
+        ), "Batch tokens don't match reference"
 
 
 class TestCorrectnessReport:
@@ -260,24 +260,28 @@ class TestCorrectnessReport:
                     matches += 1
                 total += 1
 
-                results.append({
-                    "prompt": prompt,
-                    "nano_token": nano_token,
-                    "ref_token": ref_token,
-                    "match": match,
-                })
+                results.append(
+                    {
+                        "prompt": prompt,
+                        "nano_token": nano_token,
+                        "ref_token": ref_token,
+                        "match": match,
+                    }
+                )
             except Exception as e:
-                results.append({
-                    "prompt": prompt,
-                    "error": str(e),
-                })
+                results.append(
+                    {
+                        "prompt": prompt,
+                        "error": str(e),
+                    }
+                )
 
         # Calculate accuracy
         accuracy = (matches / total * 100) if total > 0 else 0
 
         # Write report
         report_path = tmp_path / "correctness_report.txt"
-        with open(report_path, "w") as f:
+        with open(report_path, "w", encoding="utf-8") as f:
             f.write("NanoServe Correctness Report\n")
             f.write("=" * 50 + "\n\n")
             f.write(f"Model: {TEST_MODEL}\n")

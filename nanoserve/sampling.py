@@ -82,9 +82,7 @@ def top_k_sampling(
         return greedy_sample(logits)
 
     # Get top-k logits and indices
-    top_k_logits, top_k_indices = torch.topk(
-        logits, k=min(k, logits.size(-1)), dim=-1
-    )
+    top_k_logits, top_k_indices = torch.topk(logits, k=min(k, logits.size(-1)), dim=-1)
 
     # Apply temperature and sample from top-k
     sampled_indices = _sample_from_logits(top_k_logits, temperature)
@@ -141,17 +139,17 @@ def top_p_sampling(
     filtered_probs = filtered_probs / filtered_probs.sum(dim=-1, keepdim=True)
 
     # Sample from filtered distribution
-    sampled_sorted_indices = torch.multinomial(
-        filtered_probs, num_samples=1
-    ).squeeze(-1)
+    sampled_sorted_indices = torch.multinomial(filtered_probs, num_samples=1).squeeze(
+        -1
+    )
 
     # Map back to original vocabulary indices
     if logits.dim() == 1:
         return sorted_indices[sampled_sorted_indices]
     else:
-        return sorted_indices.gather(
-            -1, sampled_sorted_indices.unsqueeze(-1)
-        ).squeeze(-1)
+        return sorted_indices.gather(-1, sampled_sorted_indices.unsqueeze(-1)).squeeze(
+            -1
+        )
 
 
 class Sampler:
