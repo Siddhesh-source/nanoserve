@@ -30,10 +30,7 @@ def test_completed_sequence_is_replaced_without_stopping_batch() -> None:
     third = scheduler.submit((3,), 2, request_id="third")
 
     def callback(batch):
-        return {
-            sequence.request_id: 9 if sequence.request_id == first else 1
-            for sequence in batch
-        }
+        return {sequence.request_id: 9 if sequence.request_id == first else 1 for sequence in batch}
 
     result = scheduler.step(callback)
 

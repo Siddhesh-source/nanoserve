@@ -79,8 +79,7 @@ TEST_PROMPTS = [
     "2026-12-19T00:00:00Z",
     "Use <tag> around this text",
     "Unicode: café naïve résumé",
-    "A long prompt with several clauses, commas, and punctuation should still "
-    "decode correctly.",
+    "A long prompt with several clauses, commas, and punctuation should still " "decode correctly.",
     "Summarize: machine learning models predict patterns from data.",
     "Question: can a small language model run on a laptop?",
     "The quick brown fox jumps over the lazy dog again.",
@@ -168,9 +167,7 @@ class TestGreedyCorrectness:
                 outputs = ref_model(ref_ids)
                 next_token = greedy_sample(outputs.logits[0, -1, :])
                 ref_tokens.append(next_token.item())
-                ref_ids = torch.cat(
-                    [ref_ids, next_token.unsqueeze(0).unsqueeze(0)], dim=1
-                )
+                ref_ids = torch.cat([ref_ids, next_token.unsqueeze(0).unsqueeze(0)], dim=1)
 
         assert nano_tokens == ref_tokens, (
             f"Token sequence mismatch for prompt '{prompt}':\n"
@@ -211,9 +208,7 @@ class TestGreedyCorrectness:
 
         # NanoServe batch forward
         with torch.no_grad():
-            nano_logits = nanoserve_model.forward(
-                input_ids, attention_mask=attention_mask
-            )
+            nano_logits = nanoserve_model.forward(input_ids, attention_mask=attention_mask)
             nano_tokens = greedy_sample(nano_logits[:, -1, :])
 
         # Reference batch forward
@@ -221,17 +216,13 @@ class TestGreedyCorrectness:
             ref_outputs = ref_model(input_ids, attention_mask=attention_mask)
             ref_tokens = greedy_sample(ref_outputs.logits[:, -1, :])
 
-        assert torch.equal(
-            nano_tokens, ref_tokens
-        ), "Batch tokens don't match reference"
+        assert torch.equal(nano_tokens, ref_tokens), "Batch tokens don't match reference"
 
 
 class TestCorrectnessReport:
     """Generate correctness report."""
 
-    def test_generate_correctness_report(
-        self, nanoserve_model, reference_model, tmp_path
-    ):
+    def test_generate_correctness_report(self, nanoserve_model, reference_model, tmp_path):
         """Generate a correctness report comparing all test prompts."""
         ref_model, ref_tokenizer = reference_model
 
@@ -293,9 +284,7 @@ class TestCorrectnessReport:
             f.write("-" * 50 + "\n")
             for result in results:
                 if "error" in result:
-                    f.write(
-                        f"Prompt: {result['prompt']!r} - ERROR: {result['error']}\n"
-                    )
+                    f.write(f"Prompt: {result['prompt']!r} - ERROR: {result['error']}\n")
                 else:
                     status = "✓" if result["match"] else "✗"
                     f.write(

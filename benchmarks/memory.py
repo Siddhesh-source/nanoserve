@@ -44,15 +44,9 @@ def run_memory_benchmark(
     for sequence_count in sequence_counts:
         lengths = rng.integers(1, max_sequence_length + 1, size=sequence_count)
         naive_slots = sequence_count * max_sequence_length
-        paged_slots = sum(
-            ceil(int(length) / block_size) * block_size for length in lengths
-        )
-        naive_bytes = kv_bytes(
-            naive_slots, num_layers, num_kv_heads, head_dim, bytes_per_element
-        )
-        paged_bytes = kv_bytes(
-            paged_slots, num_layers, num_kv_heads, head_dim, bytes_per_element
-        )
+        paged_slots = sum(ceil(int(length) / block_size) * block_size for length in lengths)
+        naive_bytes = kv_bytes(naive_slots, num_layers, num_kv_heads, head_dim, bytes_per_element)
+        paged_bytes = kv_bytes(paged_slots, num_layers, num_kv_heads, head_dim, bytes_per_element)
         results.append(
             {
                 "sequence_count": float(sequence_count),
@@ -70,9 +64,7 @@ def write_outputs(results: List[Dict[str, float]], output_dir: Path) -> None:
     """Write benchmark rows as CSV and a comparison chart as PNG."""
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    with (output_dir / "paged_kv_memory.csv").open(
-        "w", newline="", encoding="utf-8"
-    ) as csv_file:
+    with (output_dir / "paged_kv_memory.csv").open("w", newline="", encoding="utf-8") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=list(results[0]))
         writer.writeheader()
         writer.writerows(results)
@@ -85,9 +77,7 @@ def write_outputs(results: List[Dict[str, float]], output_dir: Path) -> None:
         marker="o",
         label="Naive contiguous",
     )
-    plt.plot(
-        counts, [row["paged_mb"] for row in results], marker="o", label="Paged KV cache"
-    )
+    plt.plot(counts, [row["paged_mb"] for row in results], marker="o", label="Paged KV cache")
     plt.xlabel("Concurrent sequences")
     plt.ylabel("Reserved KV memory (MiB)")
     plt.title("Naive versus paged KV cache memory")
