@@ -1,15 +1,13 @@
 # Contributing to NanoServe
 
-Thank you for your interest in contributing to NanoServe! This document provides guidelines and information for contributors.
+Guidelines for contributors.
 
 ## Project Philosophy
 
-NanoServe is an educational project designed to demonstrate deep understanding of LLM inference internals. All contributions should maintain this focus:
-
-1. **Correctness over speed** - Implementations must be provably correct
-2. **Clarity over cleverness** - Code should teach, not obscure
-3. **Measured improvements** - All performance claims must be benchmarked
-4. **Honest analysis** - Document what doesn't work and why
+1. Correctness over speed - implementations must be provably correct
+2. Clarity over cleverness - code should be readable
+3. Measured improvements - all performance claims must be benchmarked
+4. Honest analysis - document what doesn't work and why
 
 ## How to Contribute
 
@@ -31,7 +29,7 @@ Enhancement suggestions are tracked as GitHub issues. When creating an enhanceme
 - **Use a clear title** describing the enhancement
 - **Provide detailed description** of the suggested enhancement
 - **Explain why** this enhancement would be useful
-- **Consider scope** - does it align with the educational goals?
+- **Consider scope** - does it align with project goals?
 
 ### Pull Requests
 
@@ -158,7 +156,7 @@ All new features require:
 - **Example scripts**
 
 ### Not Currently Accepting
-- **Scope changes** that drift from educational focus
+- **Scope changes** that drift from project focus
 - **Dependencies** without strong justification
 - **Features without tests**
 - **Unverified performance claims**

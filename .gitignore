@@ -78,3 +78,9 @@ logs/
 
 # System files
 Thumbs.db
+
+# Local-only agent context (not public)
+AGENTS.md
+docs/rules.md
+PROJECT-CONTEXT.md
+PROJECT-SUMMARY.md

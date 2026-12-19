@@ -9,7 +9,7 @@ setup(
     name="nanoserve",
     version="0.1.0",
     author="NanoServe Contributors",
-    description="A production-grade LLM serving engine built from scratch",
+    description="LLM serving engine with modern inference optimizations",
     long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/Siddhesh-source/nanoserve",

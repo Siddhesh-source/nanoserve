@@ -1,14 +1,11 @@
-"""NanoServe: A production-grade LLM serving engine built from scratch.
+"""NanoServe: LLM serving engine with modern inference optimizations.
 
-This package implements modern inference optimizations including:
+This package implements:
 - Paged KV cache (PagedAttention)
 - Continuous batching
 - Prefix caching
 - Speculative decoding
 - Custom Triton kernels
-
-Built for educational purposes and to demonstrate deep understanding
-of LLM inference internals.
 """
 
 __version__ = "0.1.0"
