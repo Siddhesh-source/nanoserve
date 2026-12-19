@@ -128,6 +128,20 @@ class HuggingFaceBackend:
             hasattr(model, "embed_out") or hasattr(model, "lm_head")
         )
 
+    @staticmethod
+    def _resolve_rotary_embedding(attention: Any, transformer: Any) -> Any:
+        """Resolve GPT-NeoX rotary embeddings across Transformers versions."""
+
+        rotary_embedding = getattr(attention, "rotary_emb", None)
+        if rotary_embedding is None:
+            rotary_embedding = getattr(transformer, "rotary_emb", None)
+        if rotary_embedding is None and hasattr(attention, "_init_rope"):
+            attention._init_rope()
+            rotary_embedding = getattr(attention, "rotary_emb", None)
+        if rotary_embedding is None:
+            raise AttributeError("GPT-NeoX model exposes no compatible rotary embedding")
+        return rotary_embedding
+
     def _decode_gpt_neox_paged(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
         """Decode GPT-NeoX directly against paged blocks.
 
@@ -171,7 +185,8 @@ class HuggingFaceBackend:
             query_pass = query[..., attention.rotary_ndims :]
             key_rot = key[..., : attention.rotary_ndims]
             key_pass = key[..., attention.rotary_ndims :]
-            cos, sin = attention.rotary_emb(value, seq_len=max(lengths, default=0) + 1)
+            rotary_embedding = self._resolve_rotary_embedding(attention, transformer)
+            cos, sin = rotary_embedding(value, seq_len=max(lengths, default=0) + 1)
             query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin, position_ids)
             query = torch.cat((query, query_pass), dim=-1)
             key = torch.cat((key, key_pass), dim=-1)

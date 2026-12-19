@@ -245,3 +245,18 @@ def test_gpt_neox_decode_reads_paged_blocks_without_compacting() -> None:
     )
     expected = greedy_sample(hf_model(prompt).logits[:, -1, :]).item()
     assert result["request"] == expected
+
+
+def test_gpt_neox_rotary_embedding_resolution_is_version_tolerant() -> None:
+    """Rotary ownership changes must not force a compact fallback or crash decode."""
+
+    sentinel = object()
+
+    class LazyAttention:
+        def _init_rope(self):
+            self.rotary_emb = sentinel
+
+    class Transformer:
+        rotary_emb = None
+
+    assert HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer()) is sentinel

@@ -67,7 +67,11 @@ def test_variable_length_batch_matches_full_prefix_reference(direct_model) -> No
         tokens = backend.decode(tuple(batch))
         for index, request_id in enumerate(request_ids):
             reference_token = greedy_sample(reference(expected[index]).logits[:, -1, :]).item()
-            assert tokens[request_id] == reference_token
+            assert tokens[request_id] == reference_token, (
+                f"model={MODEL_NAME} request={request_id} step={step} "
+                f"prompt_length={ids.shape[1]} direct={tokens[request_id]} "
+                f"reference={reference_token}"
+            )
             expected[index] = torch.cat(
                 (expected[index], torch.tensor([[reference_token]], dtype=torch.long)), dim=1
             )

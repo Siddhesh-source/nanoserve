@@ -57,17 +57,18 @@ def paged_decode_attention(
         raise ValueError("query head count must be divisible by KV head count")
     if key_blocks.shape[4] != query.shape[3]:
         raise ValueError("query and KV head dimensions must match")
-    if (current_keys is None) != (current_values is None):
+    if current_keys is not None:
+        if current_values is None or (
+            current_keys.shape != current_values.shape
+            or current_keys.ndim != 4
+            or current_keys.shape[0] != query.shape[0]
+            or current_keys.shape[1] != kv_heads
+            or current_keys.shape[2] != 1
+            or current_keys.shape[3] != query.shape[3]
+        ):
+            raise ValueError("current KV tensors must have shape (batch, kv_heads, 1, head_dim)")
+    elif current_values is not None:
         raise ValueError("current_keys and current_values must be provided together")
-    if current_keys is not None and (
-        current_keys.shape != current_values.shape
-        or current_keys.ndim != 4
-        or current_keys.shape[0] != query.shape[0]
-        or current_keys.shape[1] != kv_heads
-        or current_keys.shape[2] != 1
-        or current_keys.shape[3] != query.shape[3]
-    ):
-        raise ValueError("current KV tensors must have shape (batch, kv_heads, 1, head_dim)")
 
     outputs = []
     resolved_scale = query.shape[-1] ** -0.5 if scale is None else scale
@@ -80,6 +81,7 @@ def paged_decode_attention(
         keys = key_blocks[row, :block_count].reshape(-1, kv_heads, query.shape[-1])[:length]
         values = value_blocks[row, :block_count].reshape(-1, kv_heads, query.shape[-1])[:length]
         if current_keys is not None:
+            assert current_values is not None
             keys = torch.cat((keys, current_keys[row].permute(1, 0, 2)), dim=0)
             values = torch.cat((values, current_values[row].permute(1, 0, 2)), dim=0)
         keys = keys.transpose(0, 1).repeat_interleave(groups, dim=0).unsqueeze(0)
