@@ -20,8 +20,6 @@ NanoServe is an LLM inference engine implementing PagedAttention, continuous bat
 
 ### Planned
 
-- Model loading from Hugging Face Hub
-- Greedy and sampling decode (temperature, top-p, top-k)
 - Continuous batching scheduler
 - OpenAI-compatible `/v1/chat/completions` endpoint
 - Automated benchmark harness
