@@ -139,17 +139,13 @@ def top_p_sampling(
     filtered_probs = filtered_probs / filtered_probs.sum(dim=-1, keepdim=True)
 
     # Sample from filtered distribution
-    sampled_sorted_indices = torch.multinomial(filtered_probs, num_samples=1).squeeze(
-        -1
-    )
+    sampled_sorted_indices = torch.multinomial(filtered_probs, num_samples=1).squeeze(-1)
 
     # Map back to original vocabulary indices
     if logits.dim() == 1:
         return sorted_indices[sampled_sorted_indices]
     else:
-        return sorted_indices.gather(-1, sampled_sorted_indices.unsqueeze(-1)).squeeze(
-            -1
-        )
+        return sorted_indices.gather(-1, sampled_sorted_indices.unsqueeze(-1)).squeeze(-1)
 
 
 class Sampler:
@@ -175,9 +171,7 @@ class Sampler:
         """
         valid_strategies = {"greedy", "temperature", "top_k", "top_p"}
         if strategy not in valid_strategies:
-            raise ValueError(
-                f"Invalid strategy '{strategy}'. Must be one of {valid_strategies}"
-            )
+            raise ValueError(f"Invalid strategy '{strategy}'. Must be one of {valid_strategies}")
 
         if strategy == "top_k" and top_k is None:
             raise ValueError("top_k sampling requires top_k parameter")

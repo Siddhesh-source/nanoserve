@@ -157,9 +157,7 @@ class ContinuousBatchScheduler:
                 completed.append(state.request_id)
 
         refill_states = self._admit_waiting()
-        admitted = tuple(
-            state.request_id for state in (*admitted_states, *refill_states)
-        )
+        admitted = tuple(state.request_id for state in (*admitted_states, *refill_states))
         return SchedulerStepResult(
             admitted=admitted,
             completed=tuple(completed),
@@ -217,10 +215,7 @@ class ContinuousBatchScheduler:
 
     @staticmethod
     def _is_complete(state: SequenceState, token: int) -> bool:
-        return (
-            token == state.eos_token_id
-            or len(state.generated_tokens) >= state.max_new_tokens
-        )
+        return token == state.eos_token_id or len(state.generated_tokens) >= state.max_new_tokens
 
     @staticmethod
     def _snapshot(state: SequenceState) -> SequenceSnapshot:

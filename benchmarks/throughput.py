@@ -40,9 +40,7 @@ def workload_lengths(request_count: int) -> Tuple[int, ...]:
     return tuple(4 + (index * 7 % 29) for index in range(request_count))
 
 
-def run_continuous(
-    request_count: int, batch_size: int, step: SyntheticBatchStep
-) -> float:
+def run_continuous(request_count: int, batch_size: int, step: SyntheticBatchStep) -> float:
     """Run a workload with continuous admission and return elapsed seconds."""
 
     scheduler = ContinuousBatchScheduler(max_batch_size=batch_size)
@@ -94,8 +92,7 @@ def run_throughput_benchmark(
             for _ in range(repetitions)
         ]
         static_times = [
-            run_static(request_count, batch_size, SyntheticBatchStep())
-            for _ in range(repetitions)
+            run_static(request_count, batch_size, SyntheticBatchStep()) for _ in range(repetitions)
         ]
         continuous_seconds = sorted(continuous_times)[len(continuous_times) // 2]
         static_seconds = sorted(static_times)[len(static_times) // 2]
@@ -158,9 +155,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--repetitions", type=int, default=3)
     args = parser.parse_args()
-    results = run_throughput_benchmark(
-        batch_size=args.batch_size, repetitions=args.repetitions
-    )
+    results = run_throughput_benchmark(batch_size=args.batch_size, repetitions=args.repetitions)
     write_outputs(results, args.output_dir)
     for row in results:
         print(

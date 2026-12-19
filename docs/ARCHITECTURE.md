@@ -98,9 +98,10 @@ are separate phases.
 decode phases. It reserves prompt plus generation capacity in `PagedKVCache`,
 limits prompt work with a prefill budget, releases cache blocks on completion,
 cancellation, or backend failure, and records TTFT, queue, utilization, and KV
-capacity metrics. `HuggingFaceBackend` is the correctness-first adapter using
-`past_key_values`; variable-length requests are processed independently until a
-later compatible-length batching optimization is added.
+capacity metrics. `HuggingFaceBackend` reconstructs model `past_key_values`
+from the authoritative paged cache and batches compatible prefill chunks plus
+decode requests. Direct non-contiguous paged attention remains a future kernel
+phase.
 
 **Core Algorithm:**
 ```python

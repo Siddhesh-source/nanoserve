@@ -18,10 +18,11 @@ NanoServe is an LLM inference engine implementing PagedAttention, continuous bat
 - [x] 50+ diverse correctness prompts and multi-token generation tests
 - [x] Paged KV cache allocation and memory comparison benchmark
 - [x] Continuous batching scheduler and throughput comparison benchmark
+- [x] OpenAI-compatible `/v1/chat/completions` with JSON and SSE streaming
+- [x] Integrated API lifecycle, auth, health, model discovery, and cancellation tests
 
 ### Planned
 
-- OpenAI-compatible `/v1/chat/completions` endpoint
 - Automated benchmark harness
 - Prefix caching for shared prompts
 - Speculative decoding with draft model
@@ -52,8 +53,11 @@ pre-commit install
 # Download model
 python scripts/download_model.py --model TinyLlama/TinyLlama-1.1B-Chat-v1.0
 
-# Start server
-python -m nanoserve.api --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 --port 8000
+# Start server (the model ID is also the API `model` value)
+python -m nanoserve.api \
+    --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
+    --device cuda \
+    --port 8000
 ```
 
 ### Client Examples
@@ -64,7 +68,7 @@ from openai import OpenAI
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="dummy")
 
 response = client.chat.completions.create(
-    model="TinyLlama-1.1B-Chat",
+    model="TinyLlama/TinyLlama-1.1B-Chat-v1.0",
     messages=[
         {"role": "user", "content": "What is 2+2?"}
     ],
@@ -149,6 +153,12 @@ python -m nanoserve.api \
 
 See `python -m nanoserve.api --help` for all options.
 
+The API supports `max_tokens` or `max_completion_tokens`, greedy decoding by
+default, temperature/top-p sampling, `stream_options.include_usage`, bearer
+authentication with `--api-key`, `GET /health`, `GET /ready`, and
+`GET /v1/models`. Unsupported features return an OpenAI-style error envelope
+instead of being silently ignored.
+
 ## Project Structure
 
 ```
@@ -178,6 +188,7 @@ nanoserve/
 
 - [Architecture](docs/ARCHITECTURE.md) - System design and components
 - [Benchmarks](docs/BENCHMARKS.md) - Performance methodology
+- [OpenAI API phase](docs/phase-5-openai-api.md) - API contract and examples
 - [API Reference](docs/API.md) - REST API specification
 - [Contributing](CONTRIBUTING.md) - Contribution guidelines
 
