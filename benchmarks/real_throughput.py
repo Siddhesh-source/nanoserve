@@ -323,12 +323,14 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--repetitions", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--sequence-counts", type=int, nargs="+", default=[1, 4, 16, 32])
     parser.add_argument("--output-dir", type=Path, default=Path("results"))
     args = parser.parse_args()
     summaries, trials, events = run_real_benchmark(
         model_name=args.model,
         device=args.device,
         max_new_tokens=args.max_new_tokens,
+        sequence_counts=tuple(args.sequence_counts),
         batch_size=args.batch_size,
         repetitions=args.repetitions,
         seed=args.seed,

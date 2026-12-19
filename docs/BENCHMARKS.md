@@ -13,6 +13,7 @@ numbers do not prove.
 | Scheduler policy | Synthetic continuous versus static batching | 1/4/16/32 uneven-length workloads | [Scheduler policy](benchmarks/continuous-batching-policy.md) |
 | Real model | GPU continuous versus static batching | RTX 3050, CUDA, real Hugging Face model | [Real GPU throughput](benchmarks/real-gpu-throughput.md) |
 | Integration | Prefill/decode/cache smoke path | Real CUDA model execution and cleanup checks | [Integrated inference](benchmarks/integrated-inference.md) |
+| Cache authority | Paged-cache-backed model KV reconstruction | Mixed-length lifecycle and real CUDA smoke | [Authoritative paged KV](benchmarks/authoritative-paged-kv.md) |
 
 ## Reproduction commands
 
