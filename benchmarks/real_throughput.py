@@ -256,9 +256,7 @@ def run_real_benchmark(
                 "static_ci95_tokens_per_second": _ci95(static),
                 "continuous_p95_ttft_ms": mean(policy_ttft["continuous"]),
                 "static_p95_ttft_ms": mean(policy_ttft["static"]),
-                "speedup": (
-                    continuous_median / static_median if static_median else 0.0
-                ),
+                "speedup": (continuous_median / static_median if static_median else 0.0),
             }
         )
     return summaries, trials, events

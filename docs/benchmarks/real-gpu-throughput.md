@@ -41,8 +41,10 @@ requests respectively. The 4-request continuous result has high variance, so
 the median is more representative than the mean for this small three-trial
 sample.
 
-Raw data: [`real_continuous_batching.csv`](../../results/real_continuous_batching.csv).
-Chart: [`real_continuous_batching.png`](../../results/real_continuous_batching.png).
+The command writes the raw summary, repeated-trial table, request-event table,
+and chart to the local `results/` directory. Generated result files are
+intentionally ignored by Git because they are hardware- and model-specific;
+the table above records the committed interpretation of this run.
 
 ## Interpretation and next step
 
