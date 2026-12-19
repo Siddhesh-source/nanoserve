@@ -10,7 +10,6 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from nanoserve.model import load_model
 from nanoserve.sampling import greedy_sample
 
-
 # Use tiny model for fast CI
 TEST_MODEL = "hf-internal-testing/tiny-random-GPTNeoXForCausalLM"
 

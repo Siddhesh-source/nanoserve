@@ -4,7 +4,6 @@ import pytest
 import torch
 from nanoserve.model import ModelLoader, Model, load_model
 
-
 # Use a tiny model for fast CPU testing
 TEST_MODEL = "hf-internal-testing/tiny-random-GPTNeoXForCausalLM"
 
