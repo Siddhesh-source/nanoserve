@@ -29,6 +29,18 @@ def test_append_reuses_partial_final_block(cache: PagedKVCache) -> None:
     assert cache.get_num_tokens("seq") == 5
 
 
+def test_reserved_capacity_allows_growth_without_new_allocation(
+    cache: PagedKVCache,
+) -> None:
+    cache.allocate_sequence("seq", num_tokens=3, reserved_tokens=8)
+    allocated_before = cache.allocated_blocks
+
+    cache.append_tokens("seq", 5)
+
+    assert cache.get_num_tokens("seq") == 8
+    assert cache.allocated_blocks == allocated_before
+
+
 def test_release_returns_blocks_for_reuse(cache: PagedKVCache) -> None:
     blocks = cache.allocate_sequence("seq", num_tokens=8)
     cache.release_sequence("seq")

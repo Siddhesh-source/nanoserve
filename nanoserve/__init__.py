@@ -13,13 +13,25 @@ __author__ = "NanoServe Contributors"
 __license__ = "MIT"
 
 from .cache import CacheCapacityError, KVCacheConfig, PagedKVCache
+from .engine import (
+    EngineStepResult,
+    HuggingFaceBackend,
+    ModelBatchItem,
+    PrefillDecodeScheduler,
+    RequestPhase,
+)
 from .scheduler import ContinuousBatchScheduler, SequenceSnapshot, SequenceStatus
 
 __all__ = [
     "CacheCapacityError",
     "ContinuousBatchScheduler",
+    "EngineStepResult",
+    "HuggingFaceBackend",
     "KVCacheConfig",
+    "ModelBatchItem",
     "PagedKVCache",
+    "PrefillDecodeScheduler",
+    "RequestPhase",
     "SequenceSnapshot",
     "SequenceStatus",
 ]

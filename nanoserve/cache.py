@@ -30,6 +30,7 @@ class _SequenceState:
 
     block_table: List[int]
     num_tokens: int = 0
+    reserved_tokens: int = 0
 
 
 class PagedKVCache:
@@ -75,13 +76,19 @@ class PagedKVCache:
         return len(self._free_blocks)
 
     def allocate_sequence(
-        self, sequence_id: str, num_tokens: int = 0
+        self,
+        sequence_id: str,
+        num_tokens: int = 0,
+        reserved_tokens: int | None = None,
     ) -> Tuple[int, ...]:
-        """Create a sequence and reserve enough blocks for ``num_tokens``."""
+        """Create a sequence and reserve logical capacity for future growth."""
 
-        self._validate_new_sequence(sequence_id, num_tokens)
-        blocks = self._reserve_blocks(self._blocks_needed(num_tokens))
-        self._sequences[sequence_id] = _SequenceState(list(blocks), num_tokens)
+        capacity = num_tokens if reserved_tokens is None else reserved_tokens
+        self._validate_new_sequence(sequence_id, num_tokens, capacity)
+        blocks = self._reserve_blocks(self._blocks_needed(capacity))
+        self._sequences[sequence_id] = _SequenceState(
+            list(blocks), num_tokens, capacity
+        )
         return blocks
 
     def append_tokens(self, sequence_id: str, num_tokens: int) -> Tuple[int, ...]:
@@ -99,6 +106,7 @@ class PagedKVCache:
         new_blocks = self._reserve_blocks(blocks_to_add)
         state.block_table.extend(new_blocks)
         state.num_tokens = new_total
+        state.reserved_tokens = max(state.reserved_tokens, new_total)
         return new_blocks
 
     def release_sequence(self, sequence_id: str) -> None:
@@ -119,6 +127,17 @@ class PagedKVCache:
         """Return the number of logical tokens in a sequence."""
 
         return self._get_state(sequence_id).num_tokens
+
+    def can_append(self, sequence_id: str, num_tokens: int = 1) -> bool:
+        """Return whether a sequence can grow without exceeding free blocks."""
+
+        state = self._get_state(sequence_id)
+        if not isinstance(num_tokens, int) or num_tokens < 0:
+            raise ValueError("num_tokens must be a non-negative integer")
+        additional_blocks = self._blocks_needed(state.num_tokens + num_tokens) - len(
+            state.block_table
+        )
+        return additional_blocks <= len(self._free_blocks)
 
     def write(
         self,
@@ -200,12 +219,17 @@ class PagedKVCache:
         if any(not isinstance(value, int) or value <= 0 for value in fields):
             raise ValueError("All cache dimensions must be positive integers")
 
-    def _validate_new_sequence(self, sequence_id: str, num_tokens: int) -> None:
+    def _validate_new_sequence(
+        self, sequence_id: str, num_tokens: int, reserved_tokens: int
+    ) -> None:
         if not isinstance(sequence_id, str) or not sequence_id:
             raise ValueError("sequence_id must be a non-empty string")
         if sequence_id in self._sequences:
             raise ValueError(f"Sequence already exists: {sequence_id}")
         self._blocks_needed(num_tokens)
+        if not isinstance(reserved_tokens, int) or reserved_tokens < num_tokens:
+            raise ValueError("reserved_tokens must be an integer >= num_tokens")
+        self._blocks_needed(reserved_tokens)
 
     def _validate_layer(self, layer_idx: int) -> None:
         if (
