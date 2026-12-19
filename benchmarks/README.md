@@ -15,6 +15,21 @@ This writes `results/paged_kv_memory.csv` and
 and compares padded contiguous allocation with fixed-size block allocation. It
 reports reserved storage, not transient allocator fragmentation.
 
+## Continuous batching throughput
+
+Run the required 1, 4, 16, and 32 concurrent-request comparison:
+
+```bash
+python -m benchmarks.throughput --output-dir results
+```
+
+This writes `results/continuous_batching_throughput.csv` and
+`results/continuous_batching_throughput.png`. The benchmark uses the same
+deterministic uneven-length workload for both policies. Static batching waits
+for the slowest request in each fixed group; continuous batching refills a slot
+after a request completes. The model callback is synthetic CPU work, so these
+numbers measure scheduler policy and are not model or GPU throughput claims.
+
 ## Running Benchmarks
 
 ```bash

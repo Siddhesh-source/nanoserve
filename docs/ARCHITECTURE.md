@@ -88,6 +88,12 @@ Content-Type: application/json
 
 **Responsibility:** Manage multiple concurrent requests efficiently
 
+**Current implementation:** `ContinuousBatchScheduler` keeps waiting, running,
+and completed queues. Each `step()` admits available requests, passes immutable
+sequence snapshots to one batched model callback, retires EOS or length-limited
+sequences, and refills newly available slots. Model attention and HTTP serving
+are separate phases.
+
 **Core Algorithm:**
 ```python
 def step():

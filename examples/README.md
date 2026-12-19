@@ -36,15 +36,22 @@ Generates the CSV data and comparison chart for 1, 4, 16, and 32 concurrent
 sequences. This benchmark measures reserved storage analytically and does not
 require loading model weights.
 
+### 6. Continuous batching throughput benchmark
+```bash
+python -m benchmarks.throughput --output-dir results
+```
+Compares a scheduler that refills completed request slots with static batches
+that wait for their slowest request.
+
 ## Advanced Examples
 
-### 6. Prefix Caching (`prefix_cache_demo.py`)
+### 7. Prefix Caching (`prefix_cache_demo.py`)
 Shows TTFT improvement with repeated system prompts.
 
-### 7. Speculative Decoding (`speculative_demo.py`)
+### 8. Speculative Decoding (`speculative_demo.py`)
 Demonstrates draft model acceleration.
 
-### 8. Load Testing (`load_test.py`)
+### 9. Load Testing (`load_test.py`)
 Stress test with many concurrent requests.
 
 ## Running the Server
