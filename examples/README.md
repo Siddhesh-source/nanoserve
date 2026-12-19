@@ -28,15 +28,23 @@ python examples/custom_sampling.py --temperature 0.8 --top_p 0.95
 ```
 Demonstrates various sampling strategies.
 
+### 5. Paged KV memory benchmark
+```bash
+python benchmarks/memory.py --output-dir results
+```
+Generates the CSV data and comparison chart for 1, 4, 16, and 32 concurrent
+sequences. This benchmark measures reserved storage analytically and does not
+require loading model weights.
+
 ## Advanced Examples
 
-### 5. Prefix Caching (`prefix_cache_demo.py`)
+### 6. Prefix Caching (`prefix_cache_demo.py`)
 Shows TTFT improvement with repeated system prompts.
 
-### 6. Speculative Decoding (`speculative_demo.py`)
+### 7. Speculative Decoding (`speculative_demo.py`)
 Demonstrates draft model acceleration.
 
-### 7. Load Testing (`load_test.py`)
+### 8. Load Testing (`load_test.py`)
 Stress test with many concurrent requests.
 
 ## Running the Server

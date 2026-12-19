@@ -12,9 +12,9 @@ __version__ = "0.1.0"
 __author__ = "NanoServe Contributors"
 __license__ = "MIT"
 
-# Core components will be imported here as they're implemented
-# from .model import Model
-# from .cache import PagedKVCache
+from .cache import CacheCapacityError, KVCacheConfig, PagedKVCache
+
+__all__ = ["CacheCapacityError", "KVCacheConfig", "PagedKVCache"]
 # from .scheduler import ContinuousBatchScheduler
 # from .sampling import Sampler
 # from .api import serve

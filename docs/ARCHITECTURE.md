@@ -144,6 +144,10 @@ Seq2 Block Table: [1, 3]     → Uses blocks 1, 3
 → Flexible, low fragmentation, shareable
 ```
 
+**Current implementation:** `nanoserve/cache.py` provides the standalone block
+allocator and logical read/write API. Model-attention integration, cache
+eviction, and scheduling are subsequent phases.
+
 **Prefix Caching:**
 ```python
 def allocate(seq: Sequence, reuse_prefix: bool = True):
