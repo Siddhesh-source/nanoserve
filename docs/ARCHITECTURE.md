@@ -1,7 +1,6 @@
 # NanoServe Architecture
 
 **Version:** 0.1.0  
-**Status:** Design Phase
 
 ## Overview
 
