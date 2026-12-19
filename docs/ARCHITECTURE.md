@@ -103,6 +103,11 @@ from the authoritative paged cache and batches compatible prefill chunks plus
 decode requests. Direct non-contiguous paged attention remains a future kernel
 phase.
 
+Phase 6 adds a GPT-NeoX-specific direct path: decode reads K/V from paged
+blocks through `paged_decode_attention` instead of compacting them first.
+Unsupported architectures retain the compact Hugging Face fallback until they
+have their own correctness adapter.
+
 **Core Algorithm:**
 ```python
 def step():
@@ -159,9 +164,10 @@ Seq2 Block Table: [1, 3]     → Uses blocks 1, 3
 → Flexible, low fragmentation, shareable
 ```
 
-**Current implementation:** `nanoserve/cache.py` provides the standalone block
-allocator and logical read/write API. Model-attention integration, cache
-eviction, and scheduling are subsequent phases.
+**Current implementation:** `nanoserve/cache.py` provides the block allocator,
+logical read/write API, and block-shaped `gather_blocks` view consumed by the
+GPT-NeoX direct decode path. Model-family adapters, cache eviction, and prefix
+sharing remain separate phases.
 
 **Prefix Caching:**
 ```python

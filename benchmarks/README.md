@@ -61,6 +61,21 @@ python -m benchmarks.real_throughput \
 
 ## Running Benchmarks
 
+### Direct paged attention
+
+Run the Phase 6 reference comparison on the local GPU:
+
+```bash
+python -m benchmarks.paged_attention --device cuda --output-dir results
+```
+
+The benchmark is intentionally classified as a tensor-level microbenchmark.
+It validates the block-addressed attention representation and exposes the
+cost of the readable row-wise reference implementation; it is not a claim
+about full model serving throughput. See
+[`docs/benchmarks/direct-paged-attention.md`](../docs/benchmarks/direct-paged-attention.md)
+for the recorded RTX 3050 result and limitations.
+
 ```bash
 # Run all benchmarks
 make benchmark

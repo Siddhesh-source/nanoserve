@@ -267,6 +267,48 @@ class PagedKVCache:
             values[row, :length].copy_(gathered_values[row, :length])
         return keys, values, lengths
 
+    def gather_blocks(
+        self, sequence_ids: Tuple[str, ...], layer_idx: int
+    ) -> Tuple[torch.Tensor, torch.Tensor, Tuple[int, ...]]:
+        """Gather physical blocks without flattening them into compact sequences.
+
+        The returned tensors have shape ``(batch, max_blocks, block_size,
+        kv_heads, head_dim)``. Padding blocks are zero-filled and lengths tell
+        a consumer how many logical tokens are valid for each row. This is the
+        cache-facing primitive used by direct paged attention.
+        """
+
+        self._validate_layer(layer_idx)
+        states = [self._get_state(sequence_id) for sequence_id in sequence_ids]
+        max_blocks = max((len(state.block_table) for state in states), default=0)
+        shape = (
+            len(states),
+            max_blocks,
+            self.config.block_size,
+            self.config.num_kv_heads,
+            self.config.head_dim,
+        )
+        keys = torch.zeros(shape, dtype=self.config.dtype, device=self.config.device)
+        values = torch.zeros_like(keys)
+        if not states or max_blocks == 0:
+            return keys, values, tuple(state.num_tokens for state in states)
+
+        block_ids = torch.zeros(
+            (len(states), max_blocks), dtype=torch.long, device=self.config.device
+        )
+        for row, state in enumerate(states):
+            if state.block_table:
+                block_ids[row, : len(state.block_table)] = torch.tensor(
+                    state.block_table, dtype=torch.long, device=self.config.device
+                )
+        gathered_keys = self._keys[layer_idx].index_select(0, block_ids.reshape(-1))
+        gathered_values = self._values[layer_idx].index_select(0, block_ids.reshape(-1))
+        return (
+            gathered_keys.reshape(shape),
+            gathered_values.reshape(shape),
+            tuple(state.num_tokens for state in states),
+        )
+
     def _blocks_needed(self, num_tokens: int) -> int:
         if not isinstance(num_tokens, int) or num_tokens < 0:
             raise ValueError("num_tokens must be a non-negative integer")
