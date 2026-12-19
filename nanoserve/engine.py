@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import Enum
+import inspect
 from statistics import median
 from time import perf_counter
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
@@ -186,7 +187,11 @@ class HuggingFaceBackend:
             key_rot = key[..., : attention.rotary_ndims]
             key_pass = key[..., attention.rotary_ndims :]
             rotary_embedding = self._resolve_rotary_embedding(attention, transformer)
-            cos, sin = rotary_embedding(value, seq_len=max(lengths, default=0) + 1)
+            rotary_parameters = inspect.signature(rotary_embedding.forward).parameters
+            if "seq_len" in rotary_parameters:
+                cos, sin = rotary_embedding(value, seq_len=max(lengths, default=0) + 1)
+            else:
+                cos, sin = rotary_embedding(value, position_ids)
             query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin, position_ids)
             query = torch.cat((query, query_pass), dim=-1)
             key = torch.cat((key, key_pass), dim=-1)
