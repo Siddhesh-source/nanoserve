@@ -77,4 +77,5 @@ jobs:
     - name: Check code formatting with Black
       run: |
         pip install black
+        black --diff nanoserve/ tests/ benchmarks/ examples/ || true
         black --check nanoserve/ tests/ benchmarks/ examples/
