@@ -73,6 +73,32 @@ def test_write_and_read_cross_block_boundary(cache: PagedKVCache) -> None:
     assert torch.equal(read_values[1:5], values[:4])
 
 
+def test_read_batch_uses_block_tables_and_reports_lengths(cache: PagedKVCache) -> None:
+    cache.allocate_sequence("first", num_tokens=5)
+    cache.allocate_sequence("second", num_tokens=2)
+    first_keys = torch.arange(30, dtype=torch.float32).reshape(5, 2, 3)
+    second_keys = torch.arange(12, dtype=torch.float32).reshape(2, 2, 3) + 100
+    cache.write("first", 0, 0, first_keys, first_keys + 1)
+    cache.write("second", 0, 0, second_keys, second_keys + 1)
+
+    keys, values, lengths = cache.read_batch(("first", "second"), 0)
+
+    assert lengths == (5, 2)
+    assert torch.equal(keys[0, :5], first_keys)
+    assert torch.equal(values[1, :2], second_keys + 1)
+    assert torch.equal(keys[1, 2:], torch.zeros_like(keys[1, 2:]))
+
+
+def test_cache_metrics_separate_logical_reserved_and_padding_tokens(
+    cache: PagedKVCache,
+) -> None:
+    cache.allocate_sequence("seq", num_tokens=3, reserved_tokens=8)
+
+    assert cache.logical_tokens == 3
+    assert cache.reserved_tokens == 8
+    assert cache.padding_tokens == 5
+
+
 def test_invalid_write_range_is_rejected(cache: PagedKVCache) -> None:
     cache.allocate_sequence("seq", num_tokens=2)
     values = torch.zeros((3, 2, 3))

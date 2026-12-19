@@ -63,28 +63,16 @@ class HuggingFaceBackend:
         self.model = model
         self.cache = cache
         self.sampler = sampler or Sampler(strategy="greedy")
-        self._past_key_values: Dict[str, Any] = {}
 
     @torch.no_grad()
     def prefill(self, batch: Tuple[ModelBatchItem, ...]) -> None:
         """Run prompt chunks and persist their K/V tensors in the paged cache."""
 
+        groups: Dict[Tuple[int, int], List[ModelBatchItem]] = {}
         for item in batch:
-            input_ids = torch.tensor([item.token_ids], device=self.model.device, dtype=torch.long)
-            past = self._past_key_values.get(item.request_id)
-            attention_length = item.sequence_length + len(item.token_ids)
-            attention_mask = torch.ones(
-                (1, attention_length), device=self.model.device, dtype=torch.long
-            )
-            outputs = self.model.model(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                past_key_values=past,
-                use_cache=True,
-            )
-            new_past = outputs.past_key_values
-            self._past_key_values[item.request_id] = new_past
-            self._write_new_kv(item, new_past, len(item.token_ids))
+            groups.setdefault((len(item.token_ids), item.sequence_length), []).append(item)
+        for group in groups.values():
+            self._prefill_group(tuple(group))
 
     @torch.no_grad()
     def decode(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
@@ -92,9 +80,7 @@ class HuggingFaceBackend:
 
         if not batch:
             return {}
-        past_by_request = [self._past_key_values.get(item.request_id) for item in batch]
-        if any(past is None for past in past_by_request):
-            raise RuntimeError("decode requires prefetched state for every request")
+        past_by_request = self._past_batch_from_cache(batch)
         past_key_values, lengths = self._pad_past(past_by_request)
         max_length = max(lengths)
         input_ids = torch.tensor(
@@ -120,7 +106,6 @@ class HuggingFaceBackend:
             compact_past = self._compact_past(
                 outputs.past_key_values, row, lengths[row], max_length
             )
-            self._past_key_values[item.request_id] = compact_past
             self._write_new_kv(item, compact_past, 1)
         return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
@@ -145,6 +130,62 @@ class HuggingFaceBackend:
             padded_layers.append((torch.cat(keys, dim=0), torch.cat(values, dim=0)))
         return tuple(padded_layers), lengths
 
+    def _prefill_group(self, batch: Tuple[ModelBatchItem, ...]) -> None:
+        """Prefill compatible chunks in one forward pass."""
+
+        if len(batch) == 1:
+            item = batch[0]
+            input_ids = torch.tensor([item.token_ids], device=self.model.device, dtype=torch.long)
+            past = self._past_batch_from_cache((item,))[0]
+            attention_length = item.sequence_length + len(item.token_ids)
+            attention_mask = torch.ones(
+                (1, attention_length), device=self.model.device, dtype=torch.long
+            )
+            outputs = self.model.model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                past_key_values=past,
+                use_cache=True,
+            )
+            self._write_new_kv(item, outputs.past_key_values, len(item.token_ids))
+            return
+
+        past_by_request = self._past_batch_from_cache(batch)
+        if any(past is None for past in past_by_request) and not all(
+            past is None for past in past_by_request
+        ):
+            for item in batch:
+                self._prefill_group((item,))
+            return
+        past_key_values = None
+        if past_by_request[0] is not None:
+            past_key_values = tuple(
+                (
+                    torch.cat([past[layer_idx][0] for past in past_by_request], dim=0),
+                    torch.cat([past[layer_idx][1] for past in past_by_request], dim=0),
+                )
+                for layer_idx in range(self.cache.config.num_layers)
+            )
+        input_ids = torch.tensor(
+            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+        )
+        attention_length = batch[0].sequence_length + len(batch[0].token_ids)
+        attention_mask = torch.ones(
+            (len(batch), attention_length), device=self.model.device, dtype=torch.long
+        )
+        outputs = self.model.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            past_key_values=past_key_values,
+            use_cache=True,
+        )
+        for row, item in enumerate(batch):
+            row_past = tuple(
+                (keys[row : row + 1], values[row : row + 1])
+                for keys, values in outputs.past_key_values
+            )
+            self._write_new_kv(item, row_past, len(item.token_ids))
+
     @staticmethod
     def _compact_past(
         past_key_values: Any, row: int, sequence_length: int, padded_length: int
@@ -166,7 +207,33 @@ class HuggingFaceBackend:
     def release(self, request_id: str) -> None:
         """Drop model-side past state for a terminal request."""
 
-        self._past_key_values.pop(request_id, None)
+        del request_id
+
+    def _past_batch_from_cache(
+        self, batch: Tuple[ModelBatchItem, ...]
+    ) -> List[Tuple[Tuple[torch.Tensor, torch.Tensor], ...] | None]:
+        """Reconstruct model past states from authoritative paged storage."""
+
+        lengths = tuple(item.sequence_length for item in batch)
+        if not batch or max(lengths, default=0) == 0:
+            return [None for _ in batch]
+        sequence_ids = tuple(item.request_id for item in batch)
+        layer_batches = [
+            self.cache.read_batch(sequence_ids, layer_idx, lengths)
+            for layer_idx in range(self.cache.config.num_layers)
+        ]
+        past_by_request: List[List[Tuple[torch.Tensor, torch.Tensor]]] = [[] for _ in batch]
+        for keys, values, _ in layer_batches:
+            for row, length in enumerate(lengths):
+                past_by_request[row].append(
+                    (
+                        keys[row, :length].transpose(0, 1).unsqueeze(0).contiguous(),
+                        values[row, :length].transpose(0, 1).unsqueeze(0).contiguous(),
+                    )
+                )
+        return [
+            tuple(layers) if length else None for layers, length in zip(past_by_request, lengths)
+        ]
 
     def _write_new_kv(self, item: ModelBatchItem, past_key_values: Any, token_count: int) -> None:
         if not isinstance(past_key_values, (tuple, list)):
@@ -365,6 +432,9 @@ class PrefillDecodeScheduler:
             "batch_utilization": self._batch_utilization(),
             "allocated_kv_blocks": float(self.cache.allocated_blocks),
             "free_kv_blocks": float(self.cache.free_blocks),
+            "logical_kv_tokens": float(self.cache.logical_tokens),
+            "reserved_kv_tokens": float(self.cache.reserved_tokens),
+            "kv_padding_tokens": float(self.cache.padding_tokens),
         }
 
     def event_records(self) -> List[Dict[str, object]]:
@@ -399,7 +469,7 @@ class PrefillDecodeScheduler:
             try:
                 self.cache.allocate_sequence(
                     request.request_id,
-                    len(request.prompt_tokens),
+                    0,
                     reserved_tokens=len(request.prompt_tokens) + request.max_new_tokens,
                 )
             except CacheCapacityError:
@@ -425,6 +495,7 @@ class PrefillDecodeScheduler:
                 continue
             start = request.prefill_position
             chunks[request.request_id] = chunk_size
+            self.cache.append_tokens(request.request_id, chunk_size)
             batch.append(
                 self._batch_item(request, request.prompt_tokens[start : start + chunk_size])
             )

@@ -92,6 +92,18 @@ def test_completion_releases_reserved_kv_blocks() -> None:
     assert scheduler.metrics()["completed_requests"] == 1
 
 
+def test_prefill_materializes_only_work_completed_by_the_backend() -> None:
+    scheduler = make_scheduler(budget=2)
+    request_id = scheduler.submit((1, 2, 3, 4), 2, request_id="request")
+    backend = FakeBackend()
+
+    first = scheduler.step(backend)
+
+    assert first.prefilled_tokens == 2
+    assert scheduler.cache.get_num_tokens(request_id) == 2
+    assert scheduler.cache.logical_tokens == 2
+
+
 def test_capacity_blocks_admission_without_corrupting_waiting_queue() -> None:
     scheduler = make_scheduler(blocks=1)
     first = scheduler.submit((1, 2), 2, request_id="first")
@@ -143,7 +155,7 @@ def test_hugging_face_backend_writes_kv_and_releases_past() -> None:
 
     assert result.completed == (request_id,)
     assert cache.allocated_blocks == 0
-    assert backend._past_key_values == {}
+    assert not hasattr(backend, "_past_key_values")
 
 
 def test_event_records_capture_request_level_latency_fields() -> None:
@@ -178,5 +190,5 @@ def test_hugging_face_backend_decodes_multiple_requests_in_one_forward() -> None
 
     assert first in scheduler._terminal
     assert second in scheduler._terminal
-    assert backend.model.model.batch_sizes[:3] == [1, 1, 2]
-    assert backend._past_key_values == {}
+    assert backend.model.model.batch_sizes[:2] == [2, 2]
+    assert not hasattr(backend, "_past_key_values")
