@@ -124,7 +124,9 @@ class HuggingFaceBackend:
         """Return whether the wrapped model exposes the GPT-NeoX internals we use."""
 
         model = getattr(self.model, "model", None)
-        return hasattr(model, "gpt_neox") and hasattr(model, "embed_out")
+        return hasattr(model, "gpt_neox") and (
+            hasattr(model, "embed_out") or hasattr(model, "lm_head")
+        )
 
     def _decode_gpt_neox_paged(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
         """Decode GPT-NeoX directly against paged blocks.
@@ -195,7 +197,12 @@ class HuggingFaceBackend:
             current_values.append(value)
 
         hidden_states = transformer.final_layer_norm(hidden_states)
-        logits = hf_model.embed_out(hidden_states)
+        output_head = getattr(hf_model, "embed_out", None)
+        if output_head is None:
+            output_head = getattr(hf_model, "lm_head", None)
+        if output_head is None:
+            raise AttributeError("GPT-NeoX model has no supported output projection")
+        logits = output_head(hidden_states)
         tokens = torch.stack(
             [
                 (item.sampler or self.sampler).sample(logits[row : row + 1, -1, :]).reshape(())
