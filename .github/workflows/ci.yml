@@ -50,7 +50,11 @@ jobs:
     
     - name: Run tests
       run: |
-        pytest tests/ -v --cov=nanoserve --cov-report=xml --cov-report=term
+        pytest tests/ -v --cov=nanoserve --cov-report=xml --cov-report=term -m "not gpu"
+    
+    - name: Run correctness tests
+      run: |
+        pytest tests/test_correctness.py -v --tb=short
     
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v3
