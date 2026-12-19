@@ -54,7 +54,41 @@ TEST_PROMPTS = [
     " ",  # Single space
     "  ",  # Multiple spaces
     "\n",  # Newline
+    # Additional diverse prompts keep the phase above the 50-prompt target.
+    "Write a haiku about winter.",
+    "The sum of the first ten integers is",
+    "Explain recursion in one sentence:",
+    "SELECT * FROM users WHERE id = 1;",
+    "{\"name\": \"NanoServe\", \"version\":",
+    "Roses are red, violets are",
+    "The rain in Spain",
+    "A quiet library at midnight",
+    "猫と犬",
+    "こんにちは世界",
+    "Email: example@example.com",
+    "Path: C:/Users/test/project",
+    "-42 + 17 =",
+    "0xFF in decimal is",
+    "Temperature: -3.5 degrees",
+    "user@example.org: password=",
+    "Once, twice, three times",
+    "A/B testing measures",
+    "function add(a, b) {",
+    "class Greeter:",
+    "for i in range(10):",
+    "HTTP/1.1 200 OK",
+    "2026-12-19T00:00:00Z",
+    "Use <tag> around this text",
+    "Unicode: café naïve résumé",
+    "A long prompt with several clauses, commas, and punctuation should still "
+    "decode correctly.",
+    "Summarize: machine learning models predict patterns from data.",
+    "Question: can a small language model run on a laptop?",
+    "The quick brown fox jumps over the lazy dog again.",
+    "In three words, describe a sunset.",
 ]
+
+assert len(TEST_PROMPTS) >= 50
 
 
 @pytest.fixture(scope="module")
@@ -124,14 +158,8 @@ class TestGreedyCorrectness:
         input_ids = ref_tokenizer.encode(prompt, return_tensors="pt")
 
         # NanoServe generation
-        nano_tokens = []
-        nano_ids = input_ids.clone()
-        for _ in range(max_new_tokens):
-            with torch.no_grad():
-                logits = nanoserve_model.forward(nano_ids)
-                next_token = greedy_sample(logits[0, -1, :])
-                nano_tokens.append(next_token.item())
-                nano_ids = torch.cat([nano_ids, next_token.unsqueeze(0).unsqueeze(0)], dim=1)
+        nano_ids = nanoserve_model.generate(input_ids, max_new_tokens=max_new_tokens)
+        nano_tokens = nano_ids[0, input_ids.shape[1] :].tolist()
 
         # Reference generation
         ref_tokens = []
@@ -141,7 +169,9 @@ class TestGreedyCorrectness:
                 outputs = ref_model(ref_ids)
                 next_token = greedy_sample(outputs.logits[0, -1, :])
                 ref_tokens.append(next_token.item())
-                ref_ids = torch.cat([ref_ids, next_token.unsqueeze(0).unsqueeze(0)], dim=1)
+                ref_ids = torch.cat(
+                    [ref_ids, next_token.unsqueeze(0).unsqueeze(0)], dim=1
+                )
 
         assert nano_tokens == ref_tokens, (
             f"Token sequence mismatch for prompt '{prompt}':\n"
@@ -182,7 +212,9 @@ class TestGreedyCorrectness:
 
         # NanoServe batch forward
         with torch.no_grad():
-            nano_logits = nanoserve_model.forward(input_ids, attention_mask=attention_mask)
+            nano_logits = nanoserve_model.forward(
+                input_ids, attention_mask=attention_mask
+            )
             nano_tokens = greedy_sample(nano_logits[:, -1, :])
 
         # Reference batch forward
@@ -198,7 +230,9 @@ class TestGreedyCorrectness:
 class TestCorrectnessReport:
     """Generate correctness report."""
 
-    def test_generate_correctness_report(self, nanoserve_model, reference_model, tmp_path):
+    def test_generate_correctness_report(
+        self, nanoserve_model, reference_model, tmp_path
+    ):
         """Generate a correctness report comparing all test prompts."""
         ref_model, ref_tokenizer = reference_model
 
@@ -256,7 +290,9 @@ class TestCorrectnessReport:
             f.write("-" * 50 + "\n")
             for result in results:
                 if "error" in result:
-                    f.write(f"Prompt: {result['prompt']!r} - ERROR: {result['error']}\n")
+                    f.write(
+                        f"Prompt: {result['prompt']!r} - ERROR: {result['error']}\n"
+                    )
                 else:
                     status = "✓" if result["match"] else "✗"
                     f.write(

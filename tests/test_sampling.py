@@ -100,6 +100,11 @@ class TestTopKSampling:
         with pytest.raises(ValueError, match="k must be positive"):
             top_k_sampling(logits, k=0, temperature=1.0)
 
+    def test_top_k_zero_temperature_is_greedy(self):
+        """Test top-k follows the documented zero-temperature behavior."""
+        logits = torch.tensor([0.1, 0.9, 0.3])
+        assert top_k_sampling(logits, k=2, temperature=0.0).item() == 1
+
     def test_top_k_larger_than_vocab(self):
         """Test k larger than vocab size."""
         torch.manual_seed(42)
@@ -150,6 +155,11 @@ class TestTopPSampling:
         for _ in range(10):
             token = top_p_sampling(logits, p=0.01, temperature=1.0)
             assert token.item() == 0  # Always top token due to low p
+
+    def test_top_p_zero_temperature_is_greedy(self):
+        """Test top-p follows the documented zero-temperature behavior."""
+        logits = torch.tensor([0.1, 0.9, 0.3])
+        assert top_p_sampling(logits, p=0.9, temperature=0.0).item() == 1
 
     def test_top_p_batch(self):
         """Test top-p sampling with batch."""

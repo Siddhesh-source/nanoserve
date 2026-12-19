@@ -110,6 +110,19 @@ class TestModel:
         decoded = model.decode(token_ids)
         assert isinstance(decoded, str)
 
+    def test_generate_defaults_to_greedy(self, model):
+        """Test autoregressive generation appends the requested number of tokens."""
+        prompt = model.encode("Hello world")
+        generated = model.generate(prompt, max_new_tokens=3)
+        assert generated.shape == (1, prompt.shape[1] + 3)
+
+    def test_generate_rejects_invalid_input(self, model):
+        """Test generation validates the prompt tensor shape and token count."""
+        with pytest.raises(ValueError, match="input_ids must have shape"):
+            model.generate(torch.tensor([1, 2, 3]), max_new_tokens=1)
+        with pytest.raises(ValueError, match="max_new_tokens"):
+            model.generate(model.encode("Hello"), max_new_tokens=-1)
+
 
 class TestLoadModelFunction:
     """Test load_model convenience function."""

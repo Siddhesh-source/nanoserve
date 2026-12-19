@@ -11,6 +11,7 @@ from typing import Optional, Union
 import torch
 import torch.nn as nn
 from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
+from .sampling import Sampler
 
 
 class ModelLoader:
@@ -160,6 +161,48 @@ class Model:
         """
         encoded = self.tokenizer.encode(text, return_tensors="pt")
         return encoded.to(self.device)
+
+    @torch.no_grad()
+    def generate(
+        self,
+        input_ids: torch.Tensor,
+        max_new_tokens: int,
+        sampler: Optional[Sampler] = None,
+        eos_token_id: Optional[int] = None,
+    ) -> torch.Tensor:
+        """Generate tokens autoregressively from an input batch.
+
+        This is the correctness-first decoding path. It intentionally runs a
+        full forward pass for each step; KV-cache decoding is part of the next
+        implementation phase.
+
+        Args:
+            input_ids: Prompt token IDs with shape ``(batch_size, sequence_length)``.
+            max_new_tokens: Number of tokens to append.
+            sampler: Token selection strategy. Defaults to greedy decoding.
+            eos_token_id: Optional token that stops generation for all rows.
+
+        Returns:
+            The prompt IDs followed by generated IDs.
+
+        Raises:
+            ValueError: If the input shape or token count is invalid.
+        """
+        if input_ids.ndim != 2:
+            raise ValueError("input_ids must have shape (batch_size, sequence_length)")
+        if max_new_tokens < 0:
+            raise ValueError("max_new_tokens must be non-negative")
+
+        generated = input_ids.to(self.device)
+        sampler = sampler or Sampler(strategy="greedy")
+        for _ in range(max_new_tokens):
+            logits = self.forward(generated)
+            next_tokens = sampler.sample(logits[:, -1, :])
+            generated = torch.cat((generated, next_tokens.unsqueeze(1)), dim=1)
+            if eos_token_id is not None and torch.all(next_tokens == eos_token_id):
+                break
+
+        return generated
 
     def decode(self, token_ids: Union[list[int], torch.Tensor]) -> str:
         """Decode token IDs to text.

@@ -187,6 +187,13 @@ T4 GPU (16 GB):
 3. **Feed-Forward:** Standard transformer FFN
 4. **Kernels:** PyTorch baseline + optional Triton
 
+**Current implementation:** `ModelLoader` loads configuration, tokenizer, and
+weights through the Hugging Face `Auto*` APIs with remote code disabled. The
+`Model` wrapper exposes `forward`, `encode`, `decode`, and correctness-first
+`generate` methods. Generation defaults to greedy argmax and accepts the
+unified sampler for temperature, top-k, or top-p decoding. Each decoding step
+currently recomputes the full sequence; KV-cache decoding is the next phase.
+
 **Paged Attention:**
 ```python
 def paged_attention(
