@@ -16,12 +16,12 @@ NanoServe is an LLM inference engine implementing PagedAttention, continuous bat
 - [x] Greedy decoding with token-for-token Hugging Face correctness checks
 - [x] Temperature, top-k, and top-p sampling
 - [x] 50+ diverse correctness prompts and multi-token generation tests
+- [x] Paged KV cache allocation and memory comparison benchmark
 
 ### Planned
 
 - Model loading from Hugging Face Hub
 - Greedy and sampling decode (temperature, top-p, top-k)
-- Paged KV cache with block-based memory management
 - Continuous batching scheduler
 - OpenAI-compatible `/v1/chat/completions` endpoint
 - Automated benchmark harness
@@ -102,6 +102,9 @@ Detailed architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ```bash
 make benchmark
+
+# Phase 2: paged versus naive KV memory
+make memory-benchmark
 ```
 
 Generates:
@@ -109,6 +112,7 @@ Generates:
 - `results/throughput.png` - Tokens/second at varying concurrency
 - `results/latency.png` - TTFT and per-token latency
 - `results/memory.png` - GPU memory usage
+- `results/paged_kv_memory.png` - Paged versus naive KV storage
 - `results/vllm_comparison.png` - Head-to-head with vLLM
 
 Methodology: [docs/BENCHMARKS.md](docs/BENCHMARKS.md)

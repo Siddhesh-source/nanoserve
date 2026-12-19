@@ -8,6 +8,7 @@ help:
 	@echo "  test       - Run test suite"
 	@echo "  coverage   - Run tests with coverage report"
 	@echo "  benchmark  - Run all benchmarks"
+	@echo "  memory-benchmark - Compare paged KV memory"
 	@echo "  lint       - Run linters (flake8, mypy)"
 	@echo "  format     - Format code with black"
 	@echo "  clean      - Remove generated files"
@@ -26,6 +27,9 @@ coverage:
 benchmark:
 	python benchmarks/run_all.py
 	@echo "Results saved to results/"
+
+memory-benchmark:
+	python benchmarks/memory.py
 
 lint:
 	flake8 nanoserve/ tests/

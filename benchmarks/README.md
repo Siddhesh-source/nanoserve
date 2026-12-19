@@ -1,5 +1,18 @@
 # Benchmarks
 
+## Paged KV cache memory
+
+Run the required 1, 4, 16, and 32 concurrent-sequence comparison locally:
+
+```bash
+python benchmarks/memory.py --output-dir results
+```
+
+This writes `results/paged_kv_memory.csv` and
+`results/paged_kv_memory.png`. The benchmark samples variable sequence lengths
+and compares padded contiguous allocation with fixed-size block allocation. It
+reports reserved storage, not transient allocator fragmentation.
+
 This directory contains benchmark scripts for measuring NanoServe performance.
 
 ## Running Benchmarks
