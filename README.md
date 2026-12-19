@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://github.com/[username]/nanoserve/actions/workflows/test.yml/badge.svg)](https://github.com/[username]/nanoserve/actions)
+[![Tests](https://github.com/Siddhesh-source/nanoserve/actions/workflows/ci.yml/badge.svg)](https://github.com/Siddhesh-source/nanoserve/actions)
 [![Coverage](https://img.shields.io/badge/coverage-90%25-brightgreen.svg)]()
 
 **NanoServe** is an educational LLM inference engine implementing PagedAttention, continuous batching, prefix caching, and speculative decoding from scratch in Python and PyTorch. Built to demonstrate deep understanding of modern inference optimization techniques used by vLLM, SGLang, and TGI.
@@ -26,7 +26,7 @@
 
 ```bash
 # Clone the repository
-git clone https://github.com/[username]/nanoserve.git
+git clone https://github.com/Siddhesh-source/nanoserve.git
 cd nanoserve
 
 # Install dependencies
@@ -155,7 +155,7 @@ pytest tests/test_performance.py -v
 
 ```bash
 # Clone with submodules
-git clone --recursive https://github.com/[username]/nanoserve.git
+git clone --recursive https://github.com/Siddhesh-source/nanoserve.git
 cd nanoserve
 
 # Create virtual environment
@@ -285,7 +285,7 @@ Inspired by production inference engines:
 **LinkedIn:** [linkedin.com/in/yourprofile](https://linkedin.com/in/yourprofile)  
 **Portfolio:** [yourwebsite.com](https://yourwebsite.com)
 
-**Project Link:** [https://github.com/[username]/nanoserve](https://github.com/[username]/nanoserve)
+**Project Link:** [https://github.com/Siddhesh-source/nanoserve](https://github.com/Siddhesh-source/nanoserve)
 
 ---
 
@@ -310,6 +310,6 @@ This project was built to demonstrate:
 
 If you find this project useful, please ⭐ star it on GitHub!
 
-[Report Bug](https://github.com/[username]/nanoserve/issues) · [Request Feature](https://github.com/[username]/nanoserve/issues)
+[Report Bug](https://github.com/Siddhesh-source/nanoserve/issues) · [Request Feature](https://github.com/Siddhesh-source/nanoserve/issues)
 
 </div>
