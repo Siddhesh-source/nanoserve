@@ -26,6 +26,11 @@ their own blocks without moving them into contiguous per-request past tensors.
 The current row-wise reference implementation is intentionally readable, so a
 slower `paged_ms` is expected and identifies work for a future fused kernel.
 
+Correctness requires the attention operation to include both the paged
+historical tokens and the current token's projected K/V. The integration suite
+now checks two variable-length requests over three decode steps on CPU and the
+RTX 3050; all generated tokens matched the Hugging Face full-prefix reference.
+
 ## Recorded result
 
 Run on 2026-12-20 with Python 3.10, PyTorch `2.7.1+cu118`, CUDA 11.8,

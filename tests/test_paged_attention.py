@@ -1,5 +1,6 @@
 """Correctness tests for the direct reference paged-attention path."""
 
+import pytest
 import torch
 
 from nanoserve.paged_attention import paged_decode_attention
@@ -48,3 +49,36 @@ def test_paged_attention_rejects_incompatible_head_counts() -> None:
         assert "divisible" in str(error)
     else:
         raise AssertionError("incompatible query/KV head counts were accepted")
+
+
+def test_paged_attention_handles_empty_rows_and_custom_scale() -> None:
+    """Empty logical sequences should be safe and a zero scale should be honored."""
+
+    query = torch.ones((2, 2, 1, 4), dtype=torch.float32)
+    blocks = torch.randn((2, 2, 2, 1, 4), dtype=torch.float32)
+
+    actual = paged_decode_attention(query, blocks, blocks, (0, 3), 2, scale=0.0)
+
+    assert torch.equal(actual[0], torch.zeros_like(actual[0]))
+    assert torch.allclose(actual[1], blocks[1, :2].reshape(-1, 1, 4)[:3].mean(0))
+
+
+@pytest.mark.parametrize(
+    "query, blocks, lengths, block_size, message",
+    [
+        (torch.zeros((1, 2, 2, 4)), torch.zeros((1, 1, 2, 1, 4)), (1,), 2, "query"),
+        (torch.zeros((1, 2, 1, 4)), torch.zeros((1, 1, 2, 1, 4)), (3,), 2, "exceeds"),
+        (torch.zeros((1, 3, 1, 4)), torch.zeros((1, 1, 2, 2, 4)), (1,), 2, "divisible"),
+    ],
+)
+def test_paged_attention_rejects_invalid_shapes(
+    query: torch.Tensor,
+    blocks: torch.Tensor,
+    lengths: tuple[int, ...],
+    block_size: int,
+    message: str,
+) -> None:
+    """Malformed paged attention inputs should fail with actionable errors."""
+
+    with pytest.raises(ValueError, match=message):
+        paged_decode_attention(query, blocks, blocks, lengths, block_size)

@@ -45,13 +45,15 @@ decode batch.
 ## Decode flow
 
 For each transformer layer, NanoServe applies layer normalization, computes QKV,
-applies the model rotary embedding, gathers the addressed blocks, computes
-attention over exactly the materialized historical tokens, applies the dense
-projection/residual/MLP path, and writes the new K/V token into its slot.
+applies the model rotary embedding, gathers the addressed historical blocks,
+appends the current token's projected K/V for causal attention, applies the
+dense projection/residual/MLP path, and writes the current K/V token into its
+slot. The current token must be included in attention; omitting it produces
+correct-looking first tokens but drifts on the second decode step.
 
-The scheduler has already reserved the new token slot, but the direct kernel
-receives the previous logical length. This prevents an uninitialized current
-slot from being attended to.
+The scheduler has already reserved the new token slot. The direct kernel
+receives the historical length and an explicit current K/V pair, so it never
+reads the newly reserved slot before the current projection is written.
 
 ## Correctness evidence
 

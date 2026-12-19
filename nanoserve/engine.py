@@ -139,7 +139,7 @@ class HuggingFaceBackend:
 
         hf_model = self.model.model
         transformer = hf_model.gpt_neox
-        lengths = tuple(item.sequence_length for item in batch)
+        lengths = tuple(max(0, item.sequence_length - 1) for item in batch)
         input_ids = torch.tensor(
             [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
         )
@@ -151,14 +151,21 @@ class HuggingFaceBackend:
         current_values = []
         for layer_idx, layer in enumerate(transformer.layers):
             attention = layer.attention
+            num_attention_heads = getattr(
+                attention, "num_attention_heads", hf_model.config.num_attention_heads
+            )
+            head_size = getattr(
+                attention, "head_size", hf_model.config.hidden_size // num_attention_heads
+            )
+            norm_factor = getattr(attention, "norm_factor", head_size**-0.5)
             residual = hidden_states
             normalized = layer.input_layernorm(hidden_states)
             qkv = attention.query_key_value(normalized)
-            qkv_shape = qkv.size()[:-1] + (attention.num_attention_heads, 3 * attention.head_size)
+            qkv_shape = qkv.size()[:-1] + (num_attention_heads, 3 * head_size)
             qkv = qkv.view(*qkv_shape)
-            query = qkv[..., : attention.head_size].permute(0, 2, 1, 3)
-            key = qkv[..., attention.head_size : 2 * attention.head_size].permute(0, 2, 1, 3)
-            value = qkv[..., 2 * attention.head_size :].permute(0, 2, 1, 3)
+            query = qkv[..., :head_size].permute(0, 2, 1, 3)
+            key = qkv[..., head_size : 2 * head_size].permute(0, 2, 1, 3)
+            value = qkv[..., 2 * head_size :].permute(0, 2, 1, 3)
 
             query_rot = query[..., : attention.rotary_ndims]
             query_pass = query[..., attention.rotary_ndims :]
@@ -177,10 +184,12 @@ class HuggingFaceBackend:
                 value_blocks.to(dtype=value.dtype),
                 lengths,
                 self.cache.config.block_size,
-                scale=attention.norm_factor,
+                scale=norm_factor,
+                current_keys=key,
+                current_values=value,
             )
             attention_output = attention._merge_heads(
-                attention_output, attention.num_attention_heads, attention.head_size
+                attention_output, num_attention_heads, head_size
             )
             attention_output = attention.dense(attention_output)
             attention_output = layer.post_attention_dropout(attention_output)
@@ -214,7 +223,7 @@ class HuggingFaceBackend:
                 self.cache.write(
                     item.request_id,
                     layer_idx,
-                    item.sequence_length,
+                    max(0, item.sequence_length - 1),
                     keys[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
                     values[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
                 )

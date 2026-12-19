@@ -118,7 +118,7 @@ class PagedKVCache:
 
         old_blocks = len(state.block_table)
         new_total = state.num_tokens + num_tokens
-        blocks_to_add = self._blocks_needed(new_total) - old_blocks
+        blocks_to_add = max(0, self._blocks_needed(new_total) - old_blocks)
         new_blocks = self._reserve_blocks(blocks_to_add)
         state.block_table.extend(new_blocks)
         state.num_tokens = new_total
