@@ -12,7 +12,7 @@ pydantic>=2.13.4,<3.0.0
 numpy>=1.26.4,<2.0.0
 
 # Optional GPU kernels
-triton>=3.3.0,<3.4.0; platform_system == "Linux" and platform_machine == "x86_64"
+triton>=3.3.1,<3.4.0; platform_system == "Linux" and platform_machine == "x86_64"
 
 # Testing
 pytest>=9.0.2,<10.0.0

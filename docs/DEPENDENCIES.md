@@ -22,6 +22,7 @@ no longer exposed the private `_merge_heads` helper.
 | flake8 | 6.1.0 | Required lint gate. |
 | OpenAI | 2.37.0 | Official client used by API integration tests. |
 | HTTPX | 0.28.1 | ASGI/API test transport baseline. |
+| Triton | 3.3.1 | Linux x86_64 optional kernel dependency required by PyTorch 2.7.1. |
 
 The complete direct-dependency pins are in [`constraints.txt`](../constraints.txt).
 `requirements.txt` keeps compatible ranges and includes the constraints file,

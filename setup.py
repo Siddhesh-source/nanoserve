@@ -50,7 +50,7 @@ setup(
             "psutil>=7.1.3,<8.0.0",
         ],
         "triton": [
-            "triton>=3.3.0,<3.4.0; platform_system == 'Linux' and platform_machine == 'x86_64'",
+            "triton>=3.3.1,<3.4.0; platform_system == 'Linux' and platform_machine == 'x86_64'",
         ],
     },
     entry_points={
