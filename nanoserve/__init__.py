@@ -13,8 +13,16 @@ __author__ = "NanoServe Contributors"
 __license__ = "MIT"
 
 from .cache import CacheCapacityError, KVCacheConfig, PagedKVCache
+from .scheduler import ContinuousBatchScheduler, SequenceSnapshot, SequenceStatus
 
-__all__ = ["CacheCapacityError", "KVCacheConfig", "PagedKVCache"]
+__all__ = [
+    "CacheCapacityError",
+    "ContinuousBatchScheduler",
+    "KVCacheConfig",
+    "PagedKVCache",
+    "SequenceSnapshot",
+    "SequenceStatus",
+]
 # from .scheduler import ContinuousBatchScheduler
 # from .sampling import Sampler
 # from .api import serve

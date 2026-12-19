@@ -9,6 +9,7 @@ help:
 	@echo "  coverage   - Run tests with coverage report"
 	@echo "  benchmark  - Run all benchmarks"
 	@echo "  memory-benchmark - Compare paged KV memory"
+	@echo "  throughput-benchmark - Compare batching throughput"
 	@echo "  lint       - Run linters (flake8, mypy)"
 	@echo "  format     - Format code with black"
 	@echo "  clean      - Remove generated files"
@@ -30,6 +31,9 @@ benchmark:
 
 memory-benchmark:
 	python benchmarks/memory.py
+
+throughput-benchmark:
+	python -m benchmarks.throughput
 
 lint:
 	flake8 nanoserve/ tests/
