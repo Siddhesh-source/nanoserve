@@ -192,7 +192,11 @@ class HuggingFaceBackend:
                 cos, sin = rotary_embedding(value, seq_len=max(lengths, default=0) + 1)
             else:
                 cos, sin = rotary_embedding(value, position_ids)
-            query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin, position_ids)
+            apply_parameters = inspect.signature(apply_rotary_pos_emb).parameters
+            if "position_ids" in apply_parameters:
+                query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin, position_ids)
+            else:
+                query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin)
             query = torch.cat((query, query_pass), dim=-1)
             key = torch.cat((key, key_pass), dim=-1)
 
