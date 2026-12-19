@@ -212,8 +212,14 @@ class HuggingFaceBackend:
                 current_keys=key,
                 current_values=value,
             )
-            attention_output = attention._merge_heads(
-                attention_output, num_attention_heads, head_size
+            attention_output = (
+                attention_output.permute(0, 2, 1, 3)
+                .contiguous()
+                .view(
+                    attention_output.shape[0],
+                    attention_output.shape[2],
+                    num_attention_heads * head_size,
+                )
             )
             attention_output = attention.dense(attention_output)
             attention_output = layer.post_attention_dropout(attention_output)

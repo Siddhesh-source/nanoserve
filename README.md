@@ -180,13 +180,14 @@ nanoserve/
 
 ## Requirements
 
-- Python 3.10+
-- PyTorch 2.0+
+- Python 3.10 or 3.11
+- PyTorch 2.7.1 (see the dependency policy for CPU/CUDA wheels)
 - CUDA 11.8+ (for GPU inference)
 - 16GB+ VRAM recommended
 
 ## Documentation
 
+- [Dependency policy and tested versions](docs/DEPENDENCIES.md)
 - [Architecture](docs/ARCHITECTURE.md) - System design and components
 - [Benchmarks](docs/BENCHMARKS.md) - Performance methodology
 - [OpenAI API phase](docs/phase-5-openai-api.md) - API contract and examples
