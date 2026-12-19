@@ -50,3 +50,9 @@ python -m flake8 nanoserve tests benchmarks examples
 python -m pytest tests/ -q
 python -m benchmarks.throughput --output-dir results
 ```
+
+The recorded run produced continuous/static speedups of `1.14x`, `1.62x`, and
+`1.50x` at 4, 16, and 32 concurrent requests. The 1-request point was `0.96x`,
+which is expected parity because there is no completed slot to refill. These
+are synthetic scheduler-policy measurements; real model throughput is tracked
+separately by the integrated GPU smoke and future TinyLlama benchmark.

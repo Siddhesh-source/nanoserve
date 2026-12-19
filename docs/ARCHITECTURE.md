@@ -94,6 +94,14 @@ sequence snapshots to one batched model callback, retires EOS or length-limited
 sequences, and refills newly available slots. Model attention and HTTP serving
 are separate phases.
 
+`PrefillDecodeScheduler` extends this lifecycle with explicit prompt prefill and
+decode phases. It reserves prompt plus generation capacity in `PagedKVCache`,
+limits prompt work with a prefill budget, releases cache blocks on completion,
+cancellation, or backend failure, and records TTFT, queue, utilization, and KV
+capacity metrics. `HuggingFaceBackend` is the correctness-first adapter using
+`past_key_values`; variable-length requests are processed independently until a
+later compatible-length batching optimization is added.
+
 **Core Algorithm:**
 ```python
 def step():

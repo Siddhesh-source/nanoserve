@@ -30,6 +30,35 @@ for the slowest request in each fixed group; continuous batching refills a slot
 after a request completes. The model callback is synthetic CPU work, so these
 numbers measure scheduler policy and are not model or GPU throughput claims.
 
+## Real-model throughput
+
+Run the actual TinyLlama GPU comparison on the local CUDA device:
+
+```bash
+python -m benchmarks.real_throughput --device cuda --output-dir results
+```
+
+This loads `TinyLlama/TinyLlama-1.1B-Chat-v1.0`, runs the real prefill/decode
+backend and paged cache, synchronizes CUDA timing, and records throughput,
+TTFT, queue time, batch utilization, and peak GPU memory. It is intentionally
+separate from the synthetic scheduler-policy benchmark.
+
+The real benchmark performs three randomized repetitions per concurrency level
+by default, warms up before each timed policy run, gives both policies the same
+request arrival timestamp, and writes three evidence tables: summary CSV,
+trial CSV, and request-event CSV. The summary chart uses median throughput with
+95% confidence half-widths. Treat model identity, dtype, GPU, and token length
+as part of every cited result.
+
+If TinyLlama weights are unavailable, use the locally cached real test model
+to validate the path:
+
+```bash
+python -m benchmarks.real_throughput \
+  --model hf-internal-testing/tiny-random-GPTNeoXForCausalLM \
+  --device cuda --max-new-tokens 4 --output-dir results
+```
+
 ## Running Benchmarks
 
 ```bash

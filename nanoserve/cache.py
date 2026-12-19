@@ -30,6 +30,7 @@ class _SequenceState:
 
     block_table: List[int]
     num_tokens: int = 0
+    reserved_tokens: int = 0
 
 
 class PagedKVCache:
@@ -69,19 +70,41 @@ class PagedKVCache:
         return self.config.num_blocks - len(self._free_blocks)
 
     @property
+    def logical_tokens(self) -> int:
+        """Return the number of token positions currently materialized."""
+
+        return sum(state.num_tokens for state in self._sequences.values())
+
+    @property
+    def reserved_tokens(self) -> int:
+        """Return the logical capacity reserved by live sequences."""
+
+        return sum(state.reserved_tokens for state in self._sequences.values())
+
+    @property
+    def padding_tokens(self) -> int:
+        """Return physical block capacity not occupied by materialized tokens."""
+
+        return self.allocated_blocks * self.config.block_size - self.logical_tokens
+
+    @property
     def free_blocks(self) -> int:
         """Return the number of blocks available for allocation."""
 
         return len(self._free_blocks)
 
     def allocate_sequence(
-        self, sequence_id: str, num_tokens: int = 0
+        self,
+        sequence_id: str,
+        num_tokens: int = 0,
+        reserved_tokens: int | None = None,
     ) -> Tuple[int, ...]:
-        """Create a sequence and reserve enough blocks for ``num_tokens``."""
+        """Create a sequence and reserve logical capacity for future growth."""
 
-        self._validate_new_sequence(sequence_id, num_tokens)
-        blocks = self._reserve_blocks(self._blocks_needed(num_tokens))
-        self._sequences[sequence_id] = _SequenceState(list(blocks), num_tokens)
+        capacity = num_tokens if reserved_tokens is None else reserved_tokens
+        self._validate_new_sequence(sequence_id, num_tokens, capacity)
+        blocks = self._reserve_blocks(self._blocks_needed(capacity))
+        self._sequences[sequence_id] = _SequenceState(list(blocks), num_tokens, capacity)
         return blocks
 
     def append_tokens(self, sequence_id: str, num_tokens: int) -> Tuple[int, ...]:
@@ -99,6 +122,7 @@ class PagedKVCache:
         new_blocks = self._reserve_blocks(blocks_to_add)
         state.block_table.extend(new_blocks)
         state.num_tokens = new_total
+        state.reserved_tokens = max(state.reserved_tokens, new_total)
         return new_blocks
 
     def release_sequence(self, sequence_id: str) -> None:
@@ -120,6 +144,17 @@ class PagedKVCache:
 
         return self._get_state(sequence_id).num_tokens
 
+    def can_append(self, sequence_id: str, num_tokens: int = 1) -> bool:
+        """Return whether a sequence can grow without exceeding free blocks."""
+
+        state = self._get_state(sequence_id)
+        if not isinstance(num_tokens, int) or num_tokens < 0:
+            raise ValueError("num_tokens must be a non-negative integer")
+        additional_blocks = self._blocks_needed(state.num_tokens + num_tokens) - len(
+            state.block_table
+        )
+        return additional_blocks <= len(self._free_blocks)
+
     def write(
         self,
         sequence_id: str,
@@ -138,9 +173,7 @@ class PagedKVCache:
             raise ValueError("keys and values must have identical shapes")
         expected_tail = (self.config.num_kv_heads, self.config.head_dim)
         if keys.ndim != 3 or tuple(keys.shape[1:]) != expected_tail:
-            raise ValueError(
-                "KV tensors must have shape (tokens, num_kv_heads, head_dim)"
-            )
+            raise ValueError("KV tensors must have shape (tokens, num_kv_heads, head_dim)")
         end_position = start_position + keys.shape[0]
         if end_position > state.num_tokens:
             raise ValueError("write range exceeds the sequence token count")
@@ -153,21 +186,86 @@ class PagedKVCache:
             self._values[layer_idx, physical_block, slot].copy_(values[offset])
 
     def read(
-        self, sequence_id: str, layer_idx: int
+        self, sequence_id: str, layer_idx: int, num_tokens: int | None = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Read a layer's KV tensors in logical token order."""
 
         state = self._get_state(sequence_id)
         self._validate_layer(layer_idx)
-        shape = (state.num_tokens, self.config.num_kv_heads, self.config.head_dim)
-        keys = torch.empty(shape, dtype=self.config.dtype, device=self.config.device)
-        values = torch.empty_like(keys)
-        for position in range(state.num_tokens):
-            block_index, slot = divmod(position, self.config.block_size)
-            physical_block = state.block_table[block_index]
-            keys[position].copy_(self._keys[layer_idx, physical_block, slot])
-            values[position].copy_(self._values[layer_idx, physical_block, slot])
+        length = state.num_tokens if num_tokens is None else num_tokens
+        if not isinstance(length, int) or not 0 <= length <= state.num_tokens:
+            raise ValueError("num_tokens must be between 0 and the materialized length")
+        if length == 0:
+            shape = (0, self.config.num_kv_heads, self.config.head_dim)
+            return (
+                torch.empty(shape, dtype=self.config.dtype, device=self.config.device),
+                torch.empty(shape, dtype=self.config.dtype, device=self.config.device),
+            )
+        block_count = self._blocks_needed(length)
+        block_ids = torch.tensor(
+            state.block_table[:block_count], dtype=torch.long, device=self.config.device
+        )
+        keys = self._keys[layer_idx].index_select(0, block_ids)
+        values = self._values[layer_idx].index_select(0, block_ids)
+        shape = (-1, self.config.num_kv_heads, self.config.head_dim)
+        keys = keys.reshape(shape)[:length].contiguous()
+        values = values.reshape(shape)[:length].contiguous()
         return keys, values
+
+    def read_batch(
+        self,
+        sequence_ids: Tuple[str, ...],
+        layer_idx: int,
+        num_tokens: Tuple[int, ...] | None = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor, Tuple[int, ...]]:
+        """Read multiple block tables into one padded batch tensor.
+
+        The returned tensors have shape ``(batch, max_tokens, kv_heads, head_dim)``.
+        Entries after each sequence's returned length are zeroed and must be
+        ignored by the caller.
+        """
+
+        self._validate_layer(layer_idx)
+        states = [self._get_state(sequence_id) for sequence_id in sequence_ids]
+        lengths = tuple(state.num_tokens for state in states) if num_tokens is None else num_tokens
+        if len(lengths) != len(states) or any(
+            not isinstance(length, int) or length < 0 or length > state.num_tokens
+            for length, state in zip(lengths, states)
+        ):
+            raise ValueError("num_tokens must match sequence_ids and fit materialized lengths")
+        max_length = max(lengths, default=0)
+        shape = (len(states), max_length, self.config.num_kv_heads, self.config.head_dim)
+        keys = torch.zeros(shape, dtype=self.config.dtype, device=self.config.device)
+        values = torch.zeros_like(keys)
+        if not states or max_length == 0:
+            return keys, values, lengths
+        max_blocks = max(len(state.block_table) for state in states)
+        block_ids = torch.zeros(
+            (len(states), max_blocks), dtype=torch.long, device=self.config.device
+        )
+        for row, state in enumerate(states):
+            if state.block_table:
+                block_ids[row, : len(state.block_table)] = torch.tensor(
+                    state.block_table, dtype=torch.long, device=self.config.device
+                )
+        gathered_keys = self._keys[layer_idx].index_select(0, block_ids.reshape(-1))
+        gathered_values = self._values[layer_idx].index_select(0, block_ids.reshape(-1))
+        gathered_keys = gathered_keys.reshape(
+            len(states),
+            max_blocks * self.config.block_size,
+            self.config.num_kv_heads,
+            self.config.head_dim,
+        )
+        gathered_values = gathered_values.reshape(
+            len(states),
+            max_blocks * self.config.block_size,
+            self.config.num_kv_heads,
+            self.config.head_dim,
+        )
+        for row, length in enumerate(lengths):
+            keys[row, :length].copy_(gathered_keys[row, :length])
+            values[row, :length].copy_(gathered_values[row, :length])
+        return keys, values, lengths
 
     def _blocks_needed(self, num_tokens: int) -> int:
         if not isinstance(num_tokens, int) or num_tokens < 0:
@@ -200,18 +298,18 @@ class PagedKVCache:
         if any(not isinstance(value, int) or value <= 0 for value in fields):
             raise ValueError("All cache dimensions must be positive integers")
 
-    def _validate_new_sequence(self, sequence_id: str, num_tokens: int) -> None:
+    def _validate_new_sequence(
+        self, sequence_id: str, num_tokens: int, reserved_tokens: int
+    ) -> None:
         if not isinstance(sequence_id, str) or not sequence_id:
             raise ValueError("sequence_id must be a non-empty string")
         if sequence_id in self._sequences:
             raise ValueError(f"Sequence already exists: {sequence_id}")
         self._blocks_needed(num_tokens)
+        if not isinstance(reserved_tokens, int) or reserved_tokens < num_tokens:
+            raise ValueError("reserved_tokens must be an integer >= num_tokens")
+        self._blocks_needed(reserved_tokens)
 
     def _validate_layer(self, layer_idx: int) -> None:
-        if (
-            not isinstance(layer_idx, int)
-            or not 0 <= layer_idx < self.config.num_layers
-        ):
-            raise IndexError(
-                f"layer_idx must be between 0 and {self.config.num_layers - 1}"
-            )
+        if not isinstance(layer_idx, int) or not 0 <= layer_idx < self.config.num_layers:
+            raise IndexError(f"layer_idx must be between 0 and {self.config.num_layers - 1}")

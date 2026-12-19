@@ -1,19 +1,39 @@
-# NanoServe Benchmarks
+# NanoServe Benchmark Index
 
-## Paged KV cache memory
+NanoServe documents benchmark results by evidence type. Every benchmark page
+states what it measures, how it was run, what the numbers mean, and what the
+numbers do not prove.
 
-Phase 2 measures reserved KV storage for variable-length batches at 1, 4, 16,
-and 32 concurrent sequences. The naive layout reserves the maximum sequence
-length for every sequence. The paged layout rounds each sequence independently
-to the configured block size.
+## Results map
 
-Run locally with:
+| Category | Benchmark | Evidence | Documentation |
+|---|---|---|---|
+| Correctness | Hugging Face token and logits comparison | 50+ prompts, single-token, multi-token, batch, and logits checks | [Correctness](benchmarks/correctness.md) |
+| Memory | Paged KV versus naive storage | 1/4/16/32 sequences, deterministic memory model | [Paged KV cache](benchmarks/paged-kv-cache.md) |
+| Scheduler policy | Synthetic continuous versus static batching | 1/4/16/32 uneven-length workloads | [Scheduler policy](benchmarks/continuous-batching-policy.md) |
+| Real model | GPU continuous versus static batching | RTX 3050, CUDA, real Hugging Face model | [Real GPU throughput](benchmarks/real-gpu-throughput.md) |
+| Integration | Prefill/decode/cache smoke path | Real CUDA model execution and cleanup checks | [Integrated inference](benchmarks/integrated-inference.md) |
+| Cache authority | Paged-cache-backed model KV reconstruction | Mixed-length lifecycle and real CUDA smoke | [Authoritative paged KV](benchmarks/authoritative-paged-kv.md) |
+
+## Reproduction commands
 
 ```bash
+# Correctness and unit coverage
+python -m pytest tests/ -q
+
+# Paged KV memory comparison
 python benchmarks/memory.py --output-dir results
+
+# Synthetic scheduler-policy comparison
+python -m benchmarks.throughput --output-dir results
+
+# Real Hugging Face GPU comparison
+python -m benchmarks.real_throughput --device cuda --output-dir results
 ```
 
-The generated CSV contains raw comparison data and the PNG is the chart used
-for the phase acceptance check. The benchmark is analytical, so it does not
-allocate a multi-gigabyte model-shaped tensor merely to measure a known layout
-formula.
+## Interpretation rule
+
+Synthetic results explain algorithm behavior. Real-model results support model
+serving claims. GPU smoke results prove execution and cleanup, not throughput.
+No result is generalized beyond the workload, model, hardware, and timing
+method documented on its benchmark page.
