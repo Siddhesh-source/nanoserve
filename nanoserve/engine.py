@@ -50,9 +50,8 @@ class HuggingFaceBackend:
     """Correctness-first Hugging Face backend for the integrated scheduler.
 
     The adapter keeps per-request ``past_key_values`` and mirrors newly
-    produced K/V tensors into ``PagedKVCache``. It processes variable-length
-    requests independently; a later optimization can batch compatible cache
-    lengths without changing the scheduler contract.
+    produced K/V tensors into ``PagedKVCache``. Decode requests are padded into
+    one model forward pass, then compacted back to their real sequence lengths.
     """
 
     def __init__(
@@ -71,9 +70,7 @@ class HuggingFaceBackend:
         """Run prompt chunks and persist their K/V tensors in the paged cache."""
 
         for item in batch:
-            input_ids = torch.tensor(
-                [item.token_ids], device=self.model.device, dtype=torch.long
-            )
+            input_ids = torch.tensor([item.token_ids], device=self.model.device, dtype=torch.long)
             past = self._past_key_values.get(item.request_id)
             attention_length = item.sequence_length + len(item.token_ids)
             attention_mask = torch.ones(
@@ -93,44 +90,90 @@ class HuggingFaceBackend:
     def decode(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
         """Run one decode token per request and return sampled token IDs."""
 
-        tokens: Dict[str, int] = {}
-        for item in batch:
-            input_ids = torch.tensor(
-                [item.token_ids], device=self.model.device, dtype=torch.long
+        if not batch:
+            return {}
+        past_by_request = [self._past_key_values.get(item.request_id) for item in batch]
+        if any(past is None for past in past_by_request):
+            raise RuntimeError("decode requires prefetched state for every request")
+        past_key_values, lengths = self._pad_past(past_by_request)
+        max_length = max(lengths)
+        input_ids = torch.tensor(
+            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+        )
+        attention_mask = torch.zeros(
+            (len(batch), max_length + 1), device=self.model.device, dtype=torch.long
+        )
+        position_ids = torch.empty((len(batch), 1), device=self.model.device, dtype=torch.long)
+        for row, length in enumerate(lengths):
+            attention_mask[row, :length] = 1
+            attention_mask[row, max_length] = 1
+            position_ids[row, 0] = length
+        outputs = self.model.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=past_key_values,
+            use_cache=True,
+        )
+        tokens = self.sampler.sample(outputs.logits[:, -1, :])
+        for row, item in enumerate(batch):
+            compact_past = self._compact_past(
+                outputs.past_key_values, row, lengths[row], max_length
             )
-            past = self._past_key_values.get(item.request_id)
-            attention_length = item.sequence_length + 1
-            attention_mask = torch.ones(
-                (1, attention_length), device=self.model.device, dtype=torch.long
+            self._past_key_values[item.request_id] = compact_past
+            self._write_new_kv(item, compact_past, 1)
+        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
+
+    def _pad_past(
+        self, past_by_request: List[Any]
+    ) -> Tuple[Tuple[Tuple[torch.Tensor, torch.Tensor], ...], List[int]]:
+        lengths = [past[0][0].shape[2] for past in past_by_request]
+        max_length = max(lengths)
+        layer_count = len(past_by_request[0])
+        padded_layers = []
+        for layer_idx in range(layer_count):
+            keys = []
+            values = []
+            for past in past_by_request:
+                key, value = past[layer_idx]
+                padding = max_length - key.shape[2]
+                if padding:
+                    key = torch.nn.functional.pad(key, (0, 0, 0, padding))
+                    value = torch.nn.functional.pad(value, (0, 0, 0, padding))
+                keys.append(key)
+                values.append(value)
+            padded_layers.append((torch.cat(keys, dim=0), torch.cat(values, dim=0)))
+        return tuple(padded_layers), lengths
+
+    @staticmethod
+    def _compact_past(
+        past_key_values: Any, row: int, sequence_length: int, padded_length: int
+    ) -> Tuple[Tuple[torch.Tensor, torch.Tensor], ...]:
+        compact = []
+        for keys, values in past_key_values:
+            current_key = keys[row : row + 1, :, padded_length : padded_length + 1, :]
+            current_value = values[row : row + 1, :, padded_length : padded_length + 1, :]
+            past_key = keys[row : row + 1, :, :sequence_length, :]
+            past_value = values[row : row + 1, :, :sequence_length, :]
+            compact.append(
+                (
+                    torch.cat((past_key, current_key), dim=2).contiguous(),
+                    torch.cat((past_value, current_value), dim=2).contiguous(),
+                )
             )
-            outputs = self.model.model(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                past_key_values=past,
-                use_cache=True,
-            )
-            new_past = outputs.past_key_values
-            self._past_key_values[item.request_id] = new_past
-            self._write_new_kv(item, new_past, 1)
-            next_token = self.sampler.sample(outputs.logits[:, -1, :])
-            tokens[item.request_id] = int(next_token.item())
-        return tokens
+        return tuple(compact)
 
     def release(self, request_id: str) -> None:
         """Drop model-side past state for a terminal request."""
 
         self._past_key_values.pop(request_id, None)
 
-    def _write_new_kv(
-        self, item: ModelBatchItem, past_key_values: Any, token_count: int
-    ) -> None:
+    def _write_new_kv(self, item: ModelBatchItem, past_key_values: Any, token_count: int) -> None:
         if not isinstance(past_key_values, (tuple, list)):
             raise TypeError("Hugging Face backend requires tuple-style past_key_values")
         for layer_idx, layer_past in enumerate(past_key_values):
             if len(layer_past) != 2:
-                raise ValueError(
-                    "Each past_key_values layer must contain key and value"
-                )
+                raise ValueError("Each past_key_values layer must contain key and value")
             keys, values = layer_past
             key_slice = keys[0, :, -token_count:, :].transpose(0, 1).contiguous()
             value_slice = values[0, :, -token_count:, :].transpose(0, 1).contiguous()
@@ -158,6 +201,7 @@ class _Request:
     started_at: Optional[float] = None
     first_token_at: Optional[float] = None
     completed_at: Optional[float] = None
+    token_timestamps: List[float] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -202,8 +246,14 @@ class PrefillDecodeScheduler:
         max_new_tokens: int,
         request_id: Optional[str] = None,
         eos_token_id: Optional[int] = None,
+        enqueued_at: Optional[float] = None,
     ) -> str:
-        """Queue an inference request without allocating cache blocks yet."""
+        """Queue an inference request without allocating cache blocks yet.
+
+        ``enqueued_at`` is intended for controlled benchmarks and replay tests.
+        Production callers should leave it unset so the scheduler records the
+        current monotonic time.
+        """
 
         if max_new_tokens <= 0:
             raise ValueError("max_new_tokens must be positive")
@@ -221,7 +271,7 @@ class PrefillDecodeScheduler:
                 prompt_tokens=prompt,
                 max_new_tokens=max_new_tokens,
                 eos_token_id=eos_token_id,
-                enqueued_at=perf_counter(),
+                enqueued_at=perf_counter() if enqueued_at is None else enqueued_at,
             )
         )
         return resolved_id
@@ -295,29 +345,49 @@ class PrefillDecodeScheduler:
     def metrics(self) -> Mapping[str, float]:
         """Return scheduler latency, throughput, utilization, and cache metrics."""
 
+        events = self.event_records()
+        ttft = [event["ttft_ms"] for event in events if event["ttft_ms"] is not None]
+        queue_times = [event["queue_ms"] for event in events if event["queue_ms"] is not None]
+        inter_token = [latency for event in events for latency in event["inter_token_ms"]]
         terminal = list(self._terminal.values())
-        ttft = [
-            (request.first_token_at - request.enqueued_at) * 1000
-            for request in terminal
-            if request.first_token_at is not None
-        ]
-        queue_times = [
-            (request.started_at - request.enqueued_at) * 1000
-            for request in terminal
-            if request.started_at is not None
-        ]
         generated = sum(len(request.generated_tokens) for request in terminal)
         return {
             "completed_requests": float(len(terminal)),
             "generated_tokens": float(generated),
             "median_ttft_ms": median(ttft) if ttft else 0.0,
+            "p50_ttft_ms": self._percentile(ttft, 0.50),
             "p95_ttft_ms": self._percentile(ttft, 0.95),
             "p99_ttft_ms": self._percentile(ttft, 0.99),
             "median_queue_ms": median(queue_times) if queue_times else 0.0,
+            "p50_inter_token_ms": self._percentile(inter_token, 0.50),
+            "p95_inter_token_ms": self._percentile(inter_token, 0.95),
+            "p99_inter_token_ms": self._percentile(inter_token, 0.99),
             "batch_utilization": self._batch_utilization(),
             "allocated_kv_blocks": float(self.cache.allocated_blocks),
             "free_kv_blocks": float(self.cache.free_blocks),
         }
+
+    def event_records(self) -> List[Dict[str, object]]:
+        """Return one complete timing record for every terminal request."""
+
+        records: List[Dict[str, object]] = []
+        for request in self._terminal.values():
+            timestamps = request.token_timestamps
+            records.append(
+                {
+                    "request_id": request.request_id,
+                    "status": request.phase.value,
+                    "generated_tokens": len(request.generated_tokens),
+                    "queue_ms": self._elapsed_ms(request.enqueued_at, request.started_at),
+                    "ttft_ms": self._elapsed_ms(request.enqueued_at, request.first_token_at),
+                    "total_ms": self._elapsed_ms(request.enqueued_at, request.completed_at),
+                    "inter_token_ms": [
+                        (current - previous) * 1000
+                        for previous, current in zip(timestamps, timestamps[1:])
+                    ],
+                }
+            )
+        return records
 
     def _admit_requests(self) -> List[str]:
         admitted: List[str] = []
@@ -349,18 +419,14 @@ class PrefillDecodeScheduler:
         for request in self._running.values():
             if request.phase is not RequestPhase.PREFILL or budget <= 0:
                 continue
-            chunk_size = min(
-                len(request.prompt_tokens) - request.prefill_position, budget
-            )
+            chunk_size = min(len(request.prompt_tokens) - request.prefill_position, budget)
             if chunk_size == 0:
                 request.phase = RequestPhase.DECODE
                 continue
             start = request.prefill_position
             chunks[request.request_id] = chunk_size
             batch.append(
-                self._batch_item(
-                    request, request.prompt_tokens[start : start + chunk_size]
-                )
+                self._batch_item(request, request.prompt_tokens[start : start + chunk_size])
             )
             budget -= chunk_size
         if batch:
@@ -394,8 +460,7 @@ class PrefillDecodeScheduler:
                 ),
             )
             for request in self._running.values()
-            if request.phase is RequestPhase.DECODE
-            and self.cache.can_append(request.request_id, 1)
+            if request.phase is RequestPhase.DECODE and self.cache.can_append(request.request_id, 1)
         )
         self._last_decode_count = len(batch)
         if not batch:
@@ -415,6 +480,7 @@ class PrefillDecodeScheduler:
             request = self._running[item.request_id]
             token = next_tokens[item.request_id]
             request.generated_tokens.append(token)
+            request.token_timestamps.append(now)
             if request.first_token_at is None:
                 request.first_token_at = now
             if (
@@ -445,9 +511,7 @@ class PrefillDecodeScheduler:
         if release is not None:
             release(request_id)
 
-    def _batch_item(
-        self, request: _Request, token_ids: Tuple[int, ...]
-    ) -> ModelBatchItem:
+    def _batch_item(self, request: _Request, token_ids: Tuple[int, ...]) -> ModelBatchItem:
         return ModelBatchItem(
             request_id=request.request_id,
             token_ids=tuple(token_ids),
@@ -494,6 +558,10 @@ class PrefillDecodeScheduler:
         if self._batch_slot_capacity == 0:
             return 0.0
         return self._batch_slots / self._batch_slot_capacity
+
+    @staticmethod
+    def _elapsed_ms(start: float, end: Optional[float]) -> Optional[float]:
+        return (end - start) * 1000 if end is not None else None
 
     @staticmethod
     def _percentile(values: List[float], percentile: float) -> float:

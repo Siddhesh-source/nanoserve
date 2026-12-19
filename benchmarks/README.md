@@ -43,6 +43,13 @@ backend and paged cache, synchronizes CUDA timing, and records throughput,
 TTFT, queue time, batch utilization, and peak GPU memory. It is intentionally
 separate from the synthetic scheduler-policy benchmark.
 
+The real benchmark performs three randomized repetitions per concurrency level
+by default, warms up before each timed policy run, gives both policies the same
+request arrival timestamp, and writes three evidence tables: summary CSV,
+trial CSV, and request-event CSV. The summary chart uses median throughput with
+95% confidence half-widths. Treat model identity, dtype, GPU, and token length
+as part of every cited result.
+
 If TinyLlama weights are unavailable, use the locally cached real test model
 to validate the path:
 

@@ -26,14 +26,25 @@ class FakeBackend:
 class FakeCausalLM:
     """Minimal cache-producing model for the Hugging Face adapter contract."""
 
-    def __call__(self, input_ids, attention_mask, past_key_values, use_cache):
+    def __init__(self) -> None:
+        self.batch_sizes = []
+
+    def __call__(
+        self,
+        input_ids,
+        attention_mask,
+        past_key_values,
+        use_cache,
+        position_ids=None,
+    ):
+        self.batch_sizes.append(input_ids.shape[0])
         past_length = 0 if past_key_values is None else past_key_values[0][0].shape[2]
         total_length = past_length + input_ids.shape[1]
-        key = torch.arange(total_length * 2, dtype=torch.float32).reshape(
-            1, 1, total_length, 2
-        )
+        batch_size = input_ids.shape[0]
+        key = torch.arange(total_length * 2, dtype=torch.float32).reshape(1, 1, total_length, 2)
+        key = key.expand(batch_size, -1, -1, -1).contiguous()
         value = key + 100
-        logits = torch.zeros((1, input_ids.shape[1], 4), dtype=torch.float32)
+        logits = torch.zeros((batch_size, input_ids.shape[1], 4), dtype=torch.float32)
         logits[:, :, 2] = 1
         return SimpleNamespace(logits=logits, past_key_values=((key, value),))
 
@@ -132,4 +143,40 @@ def test_hugging_face_backend_writes_kv_and_releases_past() -> None:
 
     assert result.completed == (request_id,)
     assert cache.allocated_blocks == 0
+    assert backend._past_key_values == {}
+
+
+def test_event_records_capture_request_level_latency_fields() -> None:
+    scheduler = make_scheduler()
+    request_id = scheduler.submit((1,), 2, request_id="request")
+    backend = FakeBackend()
+
+    scheduler.step(backend)
+    scheduler.step(backend)
+    scheduler.step(backend)
+
+    event = scheduler.event_records()[0]
+    metrics = scheduler.metrics()
+    assert event["request_id"] == request_id
+    assert event["status"] == RequestPhase.COMPLETED.value
+    assert event["generated_tokens"] == 2
+    assert event["queue_ms"] is not None
+    assert event["ttft_ms"] is not None
+    assert len(event["inter_token_ms"]) == 1
+    assert metrics["p95_inter_token_ms"] >= 0
+
+
+def test_hugging_face_backend_decodes_multiple_requests_in_one_forward() -> None:
+    cache = PagedKVCache(KVCacheConfig(16, 4, 1, 1, 2, dtype=torch.float32))
+    scheduler = PrefillDecodeScheduler(cache, max_batch_size=2, prefill_budget_tokens=8)
+    first = scheduler.submit((1,), 2, request_id="first")
+    second = scheduler.submit((2,), 2, request_id="second")
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache)
+
+    scheduler.step(backend)
+    scheduler.step(backend)
+
+    assert first in scheduler._terminal
+    assert second in scheduler._terminal
+    assert backend.model.model.batch_sizes[:3] == [1, 1, 2]
     assert backend._past_key_values == {}
