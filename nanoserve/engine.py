@@ -226,6 +226,18 @@ class PrefillDecodeScheduler:
         )
         return resolved_id
 
+    @property
+    def waiting_count(self) -> int:
+        """Return the number of requests waiting for KV capacity or a slot."""
+
+        return len(self._waiting)
+
+    @property
+    def running_count(self) -> int:
+        """Return the number of requests currently in prefill or decode."""
+
+        return len(self._running)
+
     def step(self, backend: InferenceBackend) -> EngineStepResult:
         """Run bounded prefill and decode work, then retire completed requests."""
 

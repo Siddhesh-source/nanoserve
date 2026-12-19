@@ -10,6 +10,7 @@ help:
 	@echo "  benchmark  - Run all benchmarks"
 	@echo "  memory-benchmark - Compare paged KV memory"
 	@echo "  throughput-benchmark - Compare batching throughput"
+	@echo "  real-throughput-benchmark - Run real-model GPU comparison"
 	@echo "  lint       - Run linters (flake8, mypy)"
 	@echo "  format     - Format code with black"
 	@echo "  clean      - Remove generated files"
@@ -34,6 +35,9 @@ memory-benchmark:
 
 throughput-benchmark:
 	python -m benchmarks.throughput
+
+real-throughput-benchmark:
+	python -m benchmarks.real_throughput
 
 lint:
 	flake8 nanoserve/ tests/
