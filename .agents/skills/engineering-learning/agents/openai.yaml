@@ -1,0 +1,7 @@
+interface:
+  display_name: "Engineering Learning"
+  short_description: "Learn NanoServe deeply and prepare for interviews"
+  default_prompt: "Use $engineering-learning to teach me the current NanoServe phase from first principles."
+
+policy:
+  allow_implicit_invocation: false
