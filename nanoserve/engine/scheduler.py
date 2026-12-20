@@ -52,6 +52,7 @@ class PrefillDecodeScheduler:
         speculative_tokens: int = 0,
         prefill_policy: str = "insertion",
         prefill_chunk_size: int = 32,
+        adaptive_short_threshold: Optional[int] = None,
     ) -> None:
         if max_batch_size <= 0:
             raise ValueError("max_batch_size must be positive")
@@ -63,12 +64,15 @@ class PrefillDecodeScheduler:
             raise ValueError("prefill_policy must be 'fair', 'insertion', or 'adaptive'")
         if prefill_chunk_size <= 0:
             raise ValueError("prefill_chunk_size must be positive")
+        if adaptive_short_threshold is not None and adaptive_short_threshold <= 0:
+            raise ValueError("adaptive_short_threshold must be positive when provided")
         self.cache = cache
         self.max_batch_size = max_batch_size
         self.prefill_budget_tokens = prefill_budget_tokens
         self.speculative_tokens = speculative_tokens
         self.prefill_policy = prefill_policy
         self.prefill_chunk_size = prefill_chunk_size
+        self.adaptive_short_threshold = adaptive_short_threshold
         self._waiting: List[_Request] = []
         self._running: Dict[str, _Request] = {}
         self._terminal: Dict[str, _Request] = {}
@@ -349,10 +353,11 @@ class PrefillDecodeScheduler:
                 next_index = (candidate_ids.index(last_request_id) + 1) % len(candidate_ids)
                 self._prefill_cursor = candidate_ids[next_index]
         else:
+            threshold = self.adaptive_short_threshold or self.prefill_chunk_size
             short_candidates = [
                 request
                 for request in candidates
-                if len(request.prompt_tokens) - request.prefill_position <= self.prefill_chunk_size
+                if len(request.prompt_tokens) - request.prefill_position <= threshold
             ]
             if short_candidates:
                 for request in short_candidates:

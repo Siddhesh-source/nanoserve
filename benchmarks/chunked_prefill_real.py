@@ -5,7 +5,7 @@ import csv
 import math
 import time
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple, cast
 
 import torch
 
@@ -41,6 +41,7 @@ def _run_case(
     budget: int,
     chunk_size: int,
     max_new_tokens: int,
+    adaptive_short_threshold: int | None = None,
 ) -> Dict[str, float | int | str]:
     """Run one policy with a real Hugging Face model and CUDA timing."""
 
@@ -51,6 +52,7 @@ def _run_case(
         prefill_budget_tokens=budget,
         prefill_policy=policy,
         prefill_chunk_size=chunk_size,
+        adaptive_short_threshold=adaptive_short_threshold,
     )
     scheduler.submit(long_prompt, max_new_tokens, request_id="long")
     scheduler.submit(short_prompt, max_new_tokens, request_id="short")
@@ -63,14 +65,18 @@ def _run_case(
     elapsed = time.perf_counter() - started
     metrics = scheduler.metrics()
     events = {event["request_id"]: event for event in scheduler.event_records()}
+    threshold_label: int | str = (
+        adaptive_short_threshold if adaptive_short_threshold is not None else "default"
+    )
     return {
         "policy": policy,
+        "adaptive_short_threshold": threshold_label,
         "elapsed_ms": elapsed * 1000,
         "throughput_tokens_per_second": metrics["generated_tokens"] / elapsed,
         "p95_ttft_ms": metrics["p95_ttft_ms"],
         "p95_inter_token_ms": metrics["p95_inter_token_ms"],
         "p95_prefill_wait_steps": metrics["p95_prefill_wait_steps"],
-        "short_ttft_ms": events["short"]["ttft_ms"],
+        "short_ttft_ms": cast(float, events["short"]["ttft_ms"]),
         "gpu_memory_mb": torch.cuda.max_memory_allocated() / 1024**2,
     }
 
@@ -100,9 +106,20 @@ def run(
     )
     short_prompt = long_prompt[:short_prompt_tokens]
     rows: List[Dict[str, float | int | str]] = []
-    for policy in ("insertion", "fair", "adaptive"):
+    policy_cases: List[Tuple[str, Optional[int]]] = [("insertion", None), ("fair", None)]
+    policy_cases.extend(("adaptive", threshold) for threshold in (None, 4, 8, 16))
+    for policy, adaptive_short_threshold in policy_cases:
         for _ in range(warmups):
-            _run_case(model, long_prompt, short_prompt, policy, budget, chunk_size, max_new_tokens)
+            _run_case(
+                model,
+                long_prompt,
+                short_prompt,
+                policy,
+                budget,
+                chunk_size,
+                max_new_tokens,
+                adaptive_short_threshold,
+            )
         for repetition in range(repetitions):
             rows.append(
                 {
@@ -115,6 +132,7 @@ def run(
                         budget,
                         chunk_size,
                         max_new_tokens,
+                        adaptive_short_threshold,
                     ),
                 }
             )

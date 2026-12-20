@@ -61,6 +61,29 @@ insertion on overall throughput or p95 TTFT. It remains opt-in; insertion is
 still the default. This is real model/CUDA integration evidence, but the tiny
 test model is not a production throughput baseline.
 
+## TinyLlama threshold sweep
+
+The optimization gate repeated the comparison with
+`TinyLlama/TinyLlama-1.1B-Chat-v1.0` on the same RTX 3050. The run used fp16,
+one warmup, three repetitions, one 128-token prompt, one 8-token prompt, a
+32-token budget, an 8-token chunk size, and four generated tokens. Median
+allocated GPU memory was 2,213.96 MiB.
+
+| Policy / threshold | Throughput (tok/s) | p95 TTFT (ms) | Short TTFT (ms) | p95 inter-token (ms) | p95 wait (steps) |
+|---|---:|---:|---:|---:|---:|
+| insertion | 7.37 | 763.26 | 763.26 | 197.51 | 4 |
+| fair | 6.03 | 1,093.05 | 260.82 | 228.73 | 0 |
+| adaptive / default (8) | 6.68 | 977.16 | 155.95 | 211.42 | 1 |
+| adaptive / 4 | 7.52 | 771.84 | 771.84 | 178.57 | 4 |
+| adaptive / 8 | 6.65 | 973.19 | 143.87 | 222.04 | 1 |
+| adaptive / 16 | 6.98 | 936.32 | 141.13 | 220.09 | 1 |
+
+Threshold 4 is the aggregate-throughput choice, but it does not isolate the
+8-token request. Thresholds 8 and 16 reduce short TTFT by about 80% versus
+insertion, at the cost of higher aggregate p95 TTFT. No threshold dominates
+insertion across both objectives, so threshold selection remains an explicit
+deployment choice and adaptive is not promoted to the default.
+
 ## Metrics
 
 The CSV records scheduler steps, p95 TTFT, p95 inter-token latency, p95 prefill

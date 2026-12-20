@@ -171,6 +171,28 @@ def test_adaptive_prefill_isolates_short_request_before_long_prompt() -> None:
     assert scheduler.get_request("long")["phase"] == RequestPhase.PREFILL.value
 
 
+def test_adaptive_prefill_threshold_controls_isolation() -> None:
+    """A workload threshold can keep a medium prompt on the long-prompt path."""
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(32, 4, 1, 1, 2)),
+        max_batch_size=2,
+        prefill_budget_tokens=4,
+        prefill_policy="adaptive",
+        prefill_chunk_size=4,
+        adaptive_short_threshold=2,
+    )
+    scheduler.submit(tuple(range(8)), 1, request_id="long")
+    scheduler.submit((9, 10, 11, 12), 1, request_id="medium")
+    backend = FakeBackend()
+
+    result = scheduler.step(backend)
+
+    assert result.completed == ()
+    assert [item.request_id for item in backend.prefill_batches[0]] == ["long"]
+    assert scheduler.get_request("medium")["phase"] == RequestPhase.PREFILL.value
+
+
 def test_scheduler_skips_cached_prompt_prefix() -> None:
     """A complete cached prefix is omitted from the next backend prefill batch."""
 
