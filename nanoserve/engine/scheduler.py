@@ -184,7 +184,9 @@ class PrefillDecodeScheduler:
             if (value := cast(Optional[float], event["queue_ms"])) is not None
         ]
         inter_token = [
-            latency for event in events for latency in cast(List[float], event["inter_token_ms"])
+            latency
+            for event in events
+            for latency in cast(List[float], event["inter_token_ms"])
         ]
         terminal = list(self._terminal.values())
         generated = sum(len(request.generated_tokens) for request in terminal)
@@ -205,6 +207,8 @@ class PrefillDecodeScheduler:
             "logical_kv_tokens": float(self.cache.logical_tokens),
             "reserved_kv_tokens": float(self.cache.reserved_tokens),
             "kv_padding_tokens": float(self.cache.padding_tokens),
+            "prefix_entries": float(self.cache.prefix_entries),
+            "prefix_blocks": float(self.cache.prefix_blocks),
         }
 
     def event_records(self) -> List[Dict[str, object]]:
@@ -218,9 +222,15 @@ class PrefillDecodeScheduler:
                     "request_id": request.request_id,
                     "status": request.phase.value,
                     "generated_tokens": len(request.generated_tokens),
-                    "queue_ms": self._elapsed_ms(request.enqueued_at, request.started_at),
-                    "ttft_ms": self._elapsed_ms(request.enqueued_at, request.first_token_at),
-                    "total_ms": self._elapsed_ms(request.enqueued_at, request.completed_at),
+                    "queue_ms": self._elapsed_ms(
+                        request.enqueued_at, request.started_at
+                    ),
+                    "ttft_ms": self._elapsed_ms(
+                        request.enqueued_at, request.first_token_at
+                    ),
+                    "total_ms": self._elapsed_ms(
+                        request.enqueued_at, request.completed_at
+                    ),
                     "inter_token_ms": [
                         (current - previous) * 1000
                         for previous, current in zip(timestamps, timestamps[1:])
@@ -237,18 +247,23 @@ class PrefillDecodeScheduler:
                 remaining.append(request)
                 continue
             try:
+                prefix_length = self.cache.match_prefix(request.prompt_tokens)
                 self.cache.allocate_sequence(
                     request.request_id,
-                    0,
+                    prefix_length,
                     reserved_tokens=len(request.prompt_tokens) + request.max_new_tokens,
+                    prefix_tokens=request.prompt_tokens,
                 )
             except CacheCapacityError:
                 remaining.append(request)
                 continue
             request.phase = RequestPhase.PREFILL
+            request.prefill_position = prefix_length
             request.started_at = perf_counter()
             self._running[request.request_id] = request
             admitted.append(request.request_id)
+            if request.prefill_position == len(request.prompt_tokens):
+                request.phase = RequestPhase.DECODE
         self._waiting = remaining
         return admitted
 
@@ -259,7 +274,9 @@ class PrefillDecodeScheduler:
         for request in self._running.values():
             if request.phase is not RequestPhase.PREFILL or budget <= 0:
                 continue
-            chunk_size = min(len(request.prompt_tokens) - request.prefill_position, budget)
+            chunk_size = min(
+                len(request.prompt_tokens) - request.prefill_position, budget
+            )
             if chunk_size == 0:
                 request.phase = RequestPhase.DECODE
                 continue
@@ -267,7 +284,9 @@ class PrefillDecodeScheduler:
             chunks[request.request_id] = chunk_size
             self.cache.append_tokens(request.request_id, chunk_size)
             batch.append(
-                self._batch_item(request, request.prompt_tokens[start : start + chunk_size])
+                self._batch_item(
+                    request, request.prompt_tokens[start : start + chunk_size]
+                )
             )
             budget -= chunk_size
         if batch:
@@ -285,6 +304,9 @@ class PrefillDecodeScheduler:
             processed += chunk_size
             if current_request.prefill_position == len(current_request.prompt_tokens):
                 current_request.phase = RequestPhase.DECODE
+                self.cache.register_prefix(
+                    current_request.request_id, current_request.prompt_tokens
+                )
         return processed
 
     def _run_decode(self, backend: InferenceBackend) -> List[str]:
@@ -301,7 +323,8 @@ class PrefillDecodeScheduler:
                 ),
             )
             for request in self._running.values()
-            if request.phase is RequestPhase.DECODE and self.cache.can_append(request.request_id, 1)
+            if request.phase is RequestPhase.DECODE
+            and self.cache.can_append(request.request_id, 1)
         )
         self._last_decode_count = len(batch)
         if not batch:
@@ -352,7 +375,9 @@ class PrefillDecodeScheduler:
         if release is not None:
             release(request_id)
 
-    def _batch_item(self, request: _Request, token_ids: Tuple[int, ...]) -> ModelBatchItem:
+    def _batch_item(
+        self, request: _Request, token_ids: Tuple[int, ...]
+    ) -> ModelBatchItem:
         return ModelBatchItem(
             request_id=request.request_id,
             token_ids=tuple(token_ids),

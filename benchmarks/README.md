@@ -61,6 +61,28 @@ python -m benchmarks.real_throughput \
 
 ## Running Benchmarks
 
+### Prefix KV-cache prompt work
+
+Run the deterministic scheduler/cache comparison:
+
+```bash
+python -m benchmarks.prefix_cache --output-dir results
+```
+
+This compares cold prompts with repeated prompts sharing a complete KV prefix
+at 1, 4, 16, and 32 sequences. It measures backend prefill tokens, not model
+TTFT. See [`docs/benchmarks/prefix-cache.md`](../docs/benchmarks/prefix-cache.md)
+for the evidence boundary and interpretation.
+
+For serving-level evidence on the local GPU, run:
+
+```bash
+python -m benchmarks.prefix_cache_real --device cuda --output-dir results
+```
+
+This loads the real model, seeds a shared prefix, and compares cold/warm TTFT
+and prefill work. Run multiple repetitions for a stable performance claim.
+
 ### Direct paged attention
 
 Run the Phase 6 reference comparison on the local GPU:

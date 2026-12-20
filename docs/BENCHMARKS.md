@@ -15,6 +15,7 @@ numbers do not prove.
 | Integration | Prefill/decode/cache smoke path | Real CUDA model execution and cleanup checks | [Integrated inference](benchmarks/integrated-inference.md) |
 | Cache authority | Paged-cache-backed model KV reconstruction | Mixed-length lifecycle and real CUDA smoke | [Authoritative paged KV](benchmarks/authoritative-paged-kv.md) |
 | Attention kernel | Direct paged versus compact reference attention | Fixed-seed tensor microbenchmark at 1/4/16/32 rows | [Direct paged attention](benchmarks/direct-paged-attention.md) |
+| Prefix cache policy | Cold versus repeated-prefix prefill work | Scheduler/cache counting backend at 1/4/16/32 sequences | [Prefix KV cache](benchmarks/prefix-cache.md) |
 
 ## Reproduction commands
 
@@ -33,6 +34,12 @@ python -m benchmarks.real_throughput --device cuda --output-dir results
 
 # Direct paged-attention microbenchmark
 python -m benchmarks.paged_attention --device cuda --output-dir results
+
+# Prefix-cache prompt-work comparison
+python -m benchmarks.prefix_cache --output-dir results
+
+# Real-model cold versus warm TTFT (local RTX 3050)
+python -m benchmarks.prefix_cache_real --device cuda --output-dir results
 ```
 
 ## Interpretation rule

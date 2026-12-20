@@ -11,6 +11,7 @@ from nanoserve.engine import (
     PrefillDecodeScheduler,
     RequestPhase,
 )
+from nanoserve.model import Model
 
 
 def test_engine_public_exports_are_backed_by_modular_components() -> None:
@@ -19,9 +20,6 @@ def test_engine_public_exports_are_backed_by_modular_components() -> None:
     assert HuggingFaceBackend.__module__ == "nanoserve.engine.backend"
     assert PrefillDecodeScheduler.__module__ == "nanoserve.engine.scheduler"
     assert ModelBatchItem.__module__ == "nanoserve.engine.types"
-
-
-from nanoserve.model import Model
 
 
 class FakeBackend:
@@ -57,7 +55,9 @@ class FakeCausalLM:
         past_length = 0 if past_key_values is None else past_key_values[0][0].shape[2]
         total_length = past_length + input_ids.shape[1]
         batch_size = input_ids.shape[0]
-        key = torch.arange(total_length * 2, dtype=torch.float32).reshape(1, 1, total_length, 2)
+        key = torch.arange(total_length * 2, dtype=torch.float32).reshape(
+            1, 1, total_length, 2
+        )
         key = key.expand(batch_size, -1, -1, -1).contiguous()
         value = key + 100
         logits = torch.zeros((batch_size, input_ids.shape[1], 4), dtype=torch.float32)
@@ -93,6 +93,24 @@ def test_prefill_is_chunked_before_decode() -> None:
     assert second.decoded_tokens == 1
     assert third.decoded_tokens == 1
     assert backend.prefill_batches[0][0].token_ids == (1, 2, 3)
+    assert scheduler.get_request(request_id)["phase"] == RequestPhase.COMPLETED.value
+
+
+def test_scheduler_skips_cached_prompt_prefix() -> None:
+    """A complete cached prefix is omitted from the next backend prefill batch."""
+
+    cache = PagedKVCache(KVCacheConfig(16, 4, 1, 1, 2))
+    cache.allocate_sequence("seed", num_tokens=4)
+    cache.register_prefix("seed", (1, 2, 3, 4))
+    cache.release_sequence("seed")
+    scheduler = PrefillDecodeScheduler(cache, max_batch_size=1, prefill_budget_tokens=8)
+    request_id = scheduler.submit((1, 2, 3, 4, 5), 1, request_id="request")
+    backend = FakeBackend()
+
+    result = scheduler.step(backend)
+
+    assert result.prefilled_tokens == 1
+    assert backend.prefill_batches[0][0].token_ids == (5,)
     assert scheduler.get_request(request_id)["phase"] == RequestPhase.COMPLETED.value
 
 
@@ -217,7 +235,9 @@ def test_gpt_neox_decode_reads_paged_blocks_without_compacting() -> None:
     from nanoserve.sampling import greedy_sample
 
     model_name = "hf-internal-testing/tiny-random-GPTNeoXForCausalLM"
-    hf_model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float32).eval()
+    hf_model = AutoModelForCausalLM.from_pretrained(
+        model_name, torch_dtype=torch.float32
+    ).eval()
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     prompt = tokenizer.encode("Paged attention", return_tensors="pt")
     wrapped = Model(hf_model, tokenizer, hf_model.config, "cpu")
@@ -235,7 +255,14 @@ def test_gpt_neox_decode_reads_paged_blocks_without_compacting() -> None:
     cache.allocate_sequence("request", reserved_tokens=prompt.shape[1] + 1)
     cache.append_tokens("request", prompt.shape[1])
     backend.prefill(
-        (ModelBatchItem("request", tuple(prompt[0].tolist()), cache.get_block_table("request"), 0),)
+        (
+            ModelBatchItem(
+                "request",
+                tuple(prompt[0].tolist()),
+                cache.get_block_table("request"),
+                0,
+            ),
+        )
     )
     cache.append_tokens("request", 1)
 
@@ -269,4 +296,7 @@ def test_gpt_neox_rotary_embedding_resolution_is_version_tolerant() -> None:
     class Transformer:
         rotary_emb = None
 
-    assert HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer()) is sentinel
+    assert (
+        HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer())
+        is sentinel
+    )

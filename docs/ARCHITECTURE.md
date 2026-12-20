@@ -192,28 +192,19 @@ Seq2 Block Table: [1, 3]     → Uses blocks 1, 3
 ```
 
 **Current implementation:** `nanoserve/cache.py` provides the block allocator,
-logical read/write API, and block-shaped `gather_blocks` view consumed by the
-GPT-NeoX direct decode path. Model-family adapters, cache eviction, and prefix
-sharing remain separate phases.
+logical read/write API, block-shaped `gather_blocks` view consumed by the
+GPT-NeoX direct decode path, and a complete-block prefix index. Prefix entries
+are reference-counted and shared sequences use copy-on-write before mutation.
+Automatic prefix eviction and model-family adapters remain separate phases.
 
-**Prefix Caching:**
-```python
-def allocate(seq: Sequence, reuse_prefix: bool = True):
-    if reuse_prefix:
-        # Hash prompt prefix
-        prefix_hash = hash(seq.prompt[:PREFIX_LEN])
-        
-        # Check cache for matching prefix
-        if prefix_hash in prefix_cache:
-            cached_blocks = prefix_cache[prefix_hash]
-            seq.block_table[:len(cached_blocks)] = cached_blocks
-            seq.cached_tokens = len(cached_blocks) * BLOCK_SIZE
-            return
-    
-    # Allocate new blocks
-    for _ in range(seq.required_blocks):
-        seq.block_table.append(free_blocks.pop())
-```
+**Prefix caching:**
+
+`PrefillDecodeScheduler._admit_requests` asks the cache for the longest exact
+token prefix made of complete blocks. The cache shares those block IDs and
+reserves private blocks for the remainder. After successful prefill,
+`register_prefix` indexes complete prompt blocks. A write to a shared block
+copies it first, so one request cannot corrupt another request or the prefix
+index.
 
 **Memory Layout:**
 ```

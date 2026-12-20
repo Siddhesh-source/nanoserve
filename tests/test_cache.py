@@ -130,6 +130,71 @@ def test_cache_metrics_separate_logical_reserved_and_padding_tokens(
     assert cache.padding_tokens == 5
 
 
+def test_prefix_cache_reuses_longest_complete_block_prefix(cache: PagedKVCache) -> None:
+    """Only complete blocks are shared, and the longest matching entry wins."""
+
+    prefix = (1, 2, 3, 4, 5, 6, 7, 8)
+    cache.allocate_sequence("seed", num_tokens=len(prefix))
+    assert cache.register_prefix("seed", prefix) == 8
+    cache.register_prefix("seed", prefix[:4])
+    cache.release_sequence("seed")
+
+    assert cache.match_prefix(prefix + (9,)) == 8
+    assert cache.match_prefix(prefix[:6] + (9,)) == 4
+    assert cache.match_prefix((99, 2, 3, 4)) == 0
+
+
+def test_prefix_cache_copy_on_write_isolates_shared_sequences(
+    cache: PagedKVCache,
+) -> None:
+    """Mutating one shared sequence must not change another sequence's prefix."""
+
+    prefix = (1, 2, 3, 4)
+    cache.allocate_sequence("seed", num_tokens=4)
+    keys = torch.zeros((1, 2, 3), dtype=torch.float32)
+    values = keys + 10
+    for position in range(4):
+        cache.write("seed", 0, position, keys, values)
+    cache.register_prefix("seed", prefix)
+    cache.release_sequence("seed")
+    cache.allocate_sequence(
+        "first", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix
+    )
+    cache.allocate_sequence(
+        "second", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix
+    )
+
+    keys = torch.ones((1, 2, 3), dtype=torch.float32)
+    values = keys + 10
+    cache.write("first", 0, 0, keys, values)
+
+    second_keys, second_values = cache.read("second", 0, 1)
+    assert torch.equal(second_keys, torch.zeros_like(second_keys))
+    assert torch.equal(second_values, torch.full_like(second_values, 10))
+    assert cache.get_block_table("first") != cache.get_block_table("second")
+
+
+def test_clearing_prefix_index_does_not_break_live_sequence(
+    cache: PagedKVCache,
+) -> None:
+    """Prefix ownership can be dropped while a live request still references blocks."""
+
+    prefix = (1, 2, 3, 4)
+    cache.allocate_sequence("seed", num_tokens=4)
+    cache.register_prefix("seed", prefix)
+    cache.release_sequence("seed")
+    cache.allocate_sequence(
+        "request", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix
+    )
+
+    cache.clear_prefix_cache()
+
+    assert cache.prefix_entries == 0
+    assert cache.get_num_tokens("request") == 4
+    cache.release_sequence("request")
+    assert cache.free_blocks == cache.config.num_blocks
+
+
 def test_invalid_write_range_is_rejected(cache: PagedKVCache) -> None:
     cache.allocate_sequence("seq", num_tokens=2)
     values = torch.zeros((3, 2, 3))
