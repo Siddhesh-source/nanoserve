@@ -10,6 +10,7 @@ from nanoserve.engine import (
     ModelBatchItem,
     PrefillDecodeScheduler,
     RequestPhase,
+    SpeculativeDecodeResult,
 )
 from nanoserve.model import Model
 
@@ -35,6 +36,33 @@ class FakeBackend:
     def decode(self, batch):
         self.decode_batches.append(batch)
         return {item.request_id: 1 for item in batch}
+
+
+class FakeSpeculativeBackend(FakeBackend):
+    """Backend seam test double for transactional scheduler speculation."""
+
+    speculative_available = True
+
+    def __init__(self, fail_commit: bool = False) -> None:
+        super().__init__()
+        self.commits = []
+        self.fail_commit = fail_commit
+
+    def decode_speculative(self, batch, max_draft_tokens):
+        return {
+            item.request_id: SpeculativeDecodeResult(
+                tokens=(7, 8), proposed_tokens=2, accepted_tokens=1, fallback_tokens=1
+            )
+            for item in batch
+        }
+
+    def commit_speculative(self, item, tokens):
+        if self.fail_commit:
+            raise RuntimeError("speculative commit failed")
+        self.commits.append((item.request_id, tokens))
+
+    def release(self, request_id):
+        return None
 
 
 class FakeCausalLM:
@@ -126,6 +154,72 @@ def test_completion_releases_reserved_kv_blocks() -> None:
     assert scheduler.metrics()["completed_requests"] == 1
 
 
+def test_speculative_decode_commits_verified_window_transactionally() -> None:
+    """Only the verified window is appended and its accounting is exposed."""
+
+    scheduler = PrefillDecodeScheduler(
+        make_scheduler().cache, max_batch_size=1, speculative_tokens=2
+    )
+    request_id = scheduler.submit((1,), 4, request_id="request")
+    backend = FakeSpeculativeBackend()
+
+    result = scheduler.step(backend)
+
+    assert result.decoded_tokens == 2
+    assert backend.commits == [(request_id, (7, 8))]
+    assert scheduler.get_request(request_id)["generated_tokens"] == (7, 8)
+    assert scheduler.cache.get_num_tokens(request_id) == 3
+    metrics = scheduler.metrics()
+    assert metrics["speculative_proposed_tokens"] == 2
+    assert metrics["speculative_accepted_tokens"] == 1
+    assert metrics["speculative_rollbacks"] == 1
+
+
+def test_speculative_commit_failure_releases_request_cache() -> None:
+    """Commit failure must fail the request and release all allocated blocks."""
+
+    scheduler = PrefillDecodeScheduler(
+        make_scheduler().cache, max_batch_size=1, speculative_tokens=2
+    )
+    request_id = scheduler.submit((1,), 4, request_id="request")
+
+    with pytest.raises(RuntimeError, match="speculative commit failed"):
+        scheduler.step(FakeSpeculativeBackend(fail_commit=True))
+
+    assert scheduler.cache.allocated_blocks == 0
+    assert scheduler.get_request(request_id)["phase"] == RequestPhase.FAILED.value
+
+
+def test_speculative_decode_truncates_tokens_after_eos() -> None:
+    """Tokens after EOS are never committed from a speculative window."""
+
+    scheduler = PrefillDecodeScheduler(
+        make_scheduler().cache, max_batch_size=1, speculative_tokens=2
+    )
+    request_id = scheduler.submit((1,), 4, request_id="request", eos_token_id=7)
+
+    result = scheduler.step(FakeSpeculativeBackend())
+
+    assert result.decoded_tokens == 1
+    assert result.completed == (request_id,)
+    assert scheduler.get_request(request_id)["generated_tokens"] == (7,)
+    assert scheduler.metrics()["logical_kv_tokens"] == 0.0
+
+
+def test_speculation_falls_back_when_backend_does_not_advertise_capability() -> None:
+    """Existing backends keep the normal one-token lifecycle unchanged."""
+
+    scheduler = PrefillDecodeScheduler(
+        make_scheduler().cache, max_batch_size=1, speculative_tokens=2
+    )
+    request_id = scheduler.submit((1,), 1, request_id="request")
+
+    result = scheduler.step(FakeBackend())
+
+    assert result.completed == (request_id,)
+    assert scheduler.metrics()["speculative_proposed_tokens"] == 0
+
+
 def test_prefill_materializes_only_work_completed_by_the_backend() -> None:
     scheduler = make_scheduler(budget=2)
     request_id = scheduler.submit((1, 2, 3, 4), 2, request_id="request")
@@ -190,6 +284,38 @@ def test_hugging_face_backend_writes_kv_and_releases_past() -> None:
     assert result.completed == (request_id,)
     assert cache.allocated_blocks == 0
     assert not hasattr(backend, "_past_key_values")
+
+
+def test_hugging_face_scheduler_commits_speculative_tokens() -> None:
+    """Real prefill, verification, paged-KV commit, and completion stay aligned."""
+
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    model_name = "hf-internal-testing/tiny-random-GPTNeoXForCausalLM"
+    hf_model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float32).eval()
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    wrapped = Model(hf_model, tokenizer, hf_model.config, "cpu")
+    prompt = tokenizer.encode("Hello world", return_tensors="pt")
+    expected = wrapped.generate(prompt, max_new_tokens=3)[0, prompt.shape[1] :].tolist()
+    cache = PagedKVCache(
+        KVCacheConfig(
+            32,
+            4,
+            hf_model.config.num_hidden_layers,
+            hf_model.config.num_attention_heads,
+            hf_model.config.hidden_size // hf_model.config.num_attention_heads,
+            dtype=torch.float32,
+        )
+    )
+    scheduler = PrefillDecodeScheduler(cache, max_batch_size=1, speculative_tokens=2)
+    request_id = scheduler.submit(tuple(prompt[0].tolist()), 3, request_id="request")
+    backend = HuggingFaceBackend(wrapped, cache, draft_model=wrapped)
+
+    result = scheduler.step(backend)
+
+    assert result.completed == (request_id,)
+    assert scheduler.get_request(request_id)["generated_tokens"] == tuple(expected)
+    assert scheduler.metrics()["speculative_accepted_tokens"] >= 1
 
 
 def test_event_records_capture_request_level_latency_fields() -> None:

@@ -12,7 +12,8 @@ from transformers.models.gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..cache import PagedKVCache
 from ..paged_attention import paged_decode_attention
 from ..sampling import Sampler
-from .types import ModelBatchItem
+from ..speculative import speculative_generate
+from .types import ModelBatchItem, SpeculativeDecodeResult
 
 
 class HuggingFaceBackend:
@@ -30,13 +31,22 @@ class HuggingFaceBackend:
         sampler: Optional[Sampler] = None,
         use_direct_attention: bool = True,
         use_direct_llama: bool = False,
+        draft_model: Optional[Any] = None,
     ) -> None:
         self.model = model
         self.cache = cache
         self.sampler = sampler or Sampler(strategy="greedy")
         self.use_direct_attention = use_direct_attention
         self.use_direct_llama = use_direct_llama
+        self.draft_model = draft_model
         self._fresh_prefill_requests: set[str] = set()
+        self._pending_speculative: Dict[str, Optional[Tuple[ModelBatchItem, Tuple[int, ...]]]] = {}
+
+    @property
+    def speculative_available(self) -> bool:
+        """Return whether this backend has a compatible draft model configured."""
+
+        return self.draft_model is not None
 
     @torch.no_grad()
     def prefill(self, batch: Tuple[ModelBatchItem, ...]) -> None:
@@ -109,6 +119,63 @@ class HuggingFaceBackend:
             self._write_new_kv(item, compact_past, 1)
         self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
         return {item.request_id: int(sampled_tokens[row].item()) for row, item in enumerate(batch)}
+
+    @torch.no_grad()
+    def decode_speculative(
+        self, batch: Tuple[ModelBatchItem, ...], max_draft_tokens: int
+    ) -> Mapping[str, SpeculativeDecodeResult]:
+        """Verify bounded speculative windows and defer KV commit to scheduler."""
+
+        results: Dict[str, SpeculativeDecodeResult] = {}
+        for item in batch:
+            if self.draft_model is None:
+                token = self.decode((item,))[item.request_id]
+                results[item.request_id] = SpeculativeDecodeResult((token,), 0, 0, 0)
+                self._pending_speculative[item.request_id] = None
+                continue
+            context = item.context_tokens
+            if not context:
+                raise ValueError("speculative decode requires full context_tokens")
+            prompt = torch.tensor([context], device=self.model.device, dtype=torch.long)
+            generated, stats = speculative_generate(
+                self.model,
+                self.draft_model,
+                prompt,
+                max_new_tokens=min(item.remaining_tokens, max_draft_tokens + 1),
+                draft_tokens=max_draft_tokens,
+                eos_token_id=item.eos_token_id,
+                sampler=item.sampler or self.sampler,
+            )
+            tokens = tuple(int(token) for token in generated[0, len(context) :].tolist())
+            if not tokens:
+                raise RuntimeError("speculative decoder produced no token")
+            results[item.request_id] = SpeculativeDecodeResult(
+                tokens,
+                stats.draft_tokens,
+                stats.accepted_tokens,
+                stats.fallback_tokens,
+            )
+            self._pending_speculative[item.request_id] = (item, tokens)
+        return results
+
+    @torch.no_grad()
+    def commit_speculative(self, item: ModelBatchItem, tokens: Tuple[int, ...]) -> None:
+        """Materialize verified tokens into authoritative paged KV storage."""
+
+        pending = self._pending_speculative.pop(item.request_id, None)
+        if pending is None:
+            return
+        pending_item, pending_tokens = pending
+        if pending_tokens != tokens or pending_item.sequence_length != item.sequence_length:
+            raise ValueError("speculative commit does not match verified backend state")
+        commit_item = ModelBatchItem(
+            request_id=item.request_id,
+            token_ids=tokens,
+            block_table=self.cache.get_block_table(item.request_id),
+            sequence_length=item.sequence_length,
+            sampler=item.sampler,
+        )
+        self._prefill_group((commit_item,))
 
     def _supports_direct_gpt_neox(self) -> bool:
         """Return whether the wrapped model exposes the GPT-NeoX internals we use."""
@@ -472,6 +539,7 @@ class HuggingFaceBackend:
         """Drop model-side past state for a terminal request."""
 
         self._fresh_prefill_requests.discard(request_id)
+        self._pending_speculative.pop(request_id, None)
 
     def _past_batch_from_cache(
         self,

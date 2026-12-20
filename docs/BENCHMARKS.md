@@ -20,6 +20,7 @@ numbers do not prove.
 | Direct Llama decode | Opt-in paged Llama path versus generic backend | TinyLlama 1.1B, RTX 3050, correctness and TTFT comparison | [Direct Llama phase](phase-9-direct-llama.md) |
 | Vectorized paged attention | Row-wise reference versus batched SDPA staging | Fixed-seed tensor benchmark at 1/4/16/32 rows | [Phase 10 report](phase-10-vectorized-paged-attention.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
+| Scheduler speculative decoding | Normal versus scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle and cache metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 
 ## Reproduction commands
 
@@ -47,6 +48,12 @@ python -m benchmarks.prefix_cache_optimization --output-dir results
 
 # Real-model cold versus warm TTFT (local RTX 3050)
 python -m benchmarks.prefix_cache_real --device cuda --output-dir results
+
+# Scheduler-integrated speculative decoding
+python -m benchmarks.speculative_scheduler \
+  --target-model <target> --draft-model <compatible-draft> \
+  --device cuda --dtype float16 --warmups 1 --repetitions 3 \
+  --output results/speculative_scheduler.csv
 ```
 
 ## Interpretation rule

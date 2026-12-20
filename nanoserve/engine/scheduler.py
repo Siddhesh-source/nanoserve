@@ -7,7 +7,7 @@ from typing import Dict, List, Mapping, Optional, Tuple, cast
 
 from ..cache import CacheCapacityError, PagedKVCache
 from ..sampling import Sampler
-from .types import InferenceBackend, ModelBatchItem, RequestPhase
+from .types import InferenceBackend, ModelBatchItem, RequestPhase, SpeculativeDecodeResult
 
 
 @dataclass
@@ -48,14 +48,18 @@ class PrefillDecodeScheduler:
         cache: PagedKVCache,
         max_batch_size: int,
         prefill_budget_tokens: int = 512,
+        speculative_tokens: int = 0,
     ) -> None:
         if max_batch_size <= 0:
             raise ValueError("max_batch_size must be positive")
         if prefill_budget_tokens <= 0:
             raise ValueError("prefill_budget_tokens must be positive")
+        if speculative_tokens < 0:
+            raise ValueError("speculative_tokens must be non-negative")
         self.cache = cache
         self.max_batch_size = max_batch_size
         self.prefill_budget_tokens = prefill_budget_tokens
+        self.speculative_tokens = speculative_tokens
         self._waiting: List[_Request] = []
         self._running: Dict[str, _Request] = {}
         self._terminal: Dict[str, _Request] = {}
@@ -64,6 +68,10 @@ class PrefillDecodeScheduler:
         self._batch_slots = 0
         self._batch_slot_capacity = 0
         self._backend: Optional[InferenceBackend] = None
+        self._speculative_proposed = 0
+        self._speculative_accepted = 0
+        self._speculative_fallback = 0
+        self._speculative_rollbacks = 0
 
     def submit(
         self,
@@ -213,6 +221,15 @@ class PrefillDecodeScheduler:
             "prefix_hit_tokens": float(self.cache.prefix_hit_tokens),
             "prefix_hit_rate": self.cache.prefix_hit_rate,
             "prefix_evictions": float(self.cache.prefix_evictions),
+            "speculative_proposed_tokens": float(self._speculative_proposed),
+            "speculative_accepted_tokens": float(self._speculative_accepted),
+            "speculative_fallback_tokens": float(self._speculative_fallback),
+            "speculative_rollbacks": float(self._speculative_rollbacks),
+            "speculative_acceptance_rate": (
+                self._speculative_accepted / self._speculative_proposed
+                if self._speculative_proposed
+                else 0.0
+            ),
         }
 
     def event_records(self) -> List[Dict[str, object]]:
@@ -322,6 +339,17 @@ class PrefillDecodeScheduler:
         self._last_decode_count = len(batch)
         if not batch:
             return []
+        speculative_decode = getattr(backend, "decode_speculative", None)
+        commit_speculative = getattr(backend, "commit_speculative", None)
+        if (
+            self.speculative_tokens > 0
+            and getattr(backend, "speculative_available", False)
+            and speculative_decode is not None
+            and commit_speculative is not None
+        ):
+            return self._run_speculative_decode(
+                backend, batch, speculative_decode, commit_speculative
+            )
         for item in batch:
             self.cache.append_tokens(item.request_id, 1)
         try:
@@ -342,6 +370,77 @@ class PrefillDecodeScheduler:
                 request.first_token_at = now
             if (
                 token == request.eos_token_id
+                or len(request.generated_tokens) >= request.max_new_tokens
+            ):
+                request.phase = RequestPhase.COMPLETED
+                request.completed_at = now
+                self._terminal[request.request_id] = request
+                del self._running[request.request_id]
+                self.cache.release_sequence(request.request_id)
+                self._release_backend_state(request.request_id)
+                completed.append(request.request_id)
+        return completed
+
+    def _run_speculative_decode(
+        self,
+        backend: InferenceBackend,
+        batch: Tuple[ModelBatchItem, ...],
+        decode_speculative,
+        commit_speculative,
+    ) -> List[str]:
+        """Run a backend speculation round with transactional KV commits."""
+
+        try:
+            results = decode_speculative(batch, self.speculative_tokens)
+            expected = {item.request_id for item in batch}
+            if set(results) != expected:
+                raise ValueError("speculative backend must return exactly one result per request")
+            normalized: Dict[str, SpeculativeDecodeResult] = {}
+            for item in batch:
+                result = results[item.request_id]
+                if not isinstance(result, SpeculativeDecodeResult):
+                    raise TypeError(
+                        "speculative backend must return SpeculativeDecodeResult values"
+                    )
+                if not result.tokens or len(result.tokens) > item.remaining_tokens:
+                    raise ValueError("speculative backend returned an invalid token window")
+                if result.proposed_tokens < result.accepted_tokens:
+                    raise ValueError("accepted speculative tokens exceed proposals")
+                tokens = result.tokens
+                if item.eos_token_id is not None and item.eos_token_id in tokens:
+                    tokens = tokens[: tokens.index(item.eos_token_id) + 1]
+                normalized[item.request_id] = SpeculativeDecodeResult(
+                    tokens=tokens,
+                    proposed_tokens=result.proposed_tokens,
+                    accepted_tokens=result.accepted_tokens,
+                    fallback_tokens=result.fallback_tokens,
+                )
+            for item in batch:
+                result = normalized[item.request_id]
+                self.cache.append_tokens(item.request_id, len(result.tokens))
+                commit_speculative(item, result.tokens)
+                self._speculative_proposed += result.proposed_tokens
+                self._speculative_accepted += result.accepted_tokens
+                self._speculative_fallback += result.fallback_tokens
+                if result.accepted_tokens < result.proposed_tokens:
+                    self._speculative_rollbacks += 1
+        except Exception:
+            self._fail_requests(item.request_id for item in batch)
+            raise
+
+        completed: List[str] = []
+        now = perf_counter()
+        self._last_decode_count = 0
+        for item in batch:
+            request = self._running[item.request_id]
+            result = normalized[item.request_id]
+            request.generated_tokens.extend(result.tokens)
+            self._last_decode_count += len(result.tokens)
+            request.token_timestamps.extend([now] * len(result.tokens))
+            if request.first_token_at is None:
+                request.first_token_at = now
+            if (
+                request.generated_tokens[-1] == request.eos_token_id
                 or len(request.generated_tokens) >= request.max_new_tokens
             ):
                 request.phase = RequestPhase.COMPLETED
@@ -375,6 +474,9 @@ class PrefillDecodeScheduler:
             block_table=self.cache.get_block_table(request.request_id),
             sequence_length=request.prefill_position + len(request.generated_tokens),
             sampler=request.sampler,
+            context_tokens=request.prompt_tokens + tuple(request.generated_tokens),
+            remaining_tokens=request.max_new_tokens - len(request.generated_tokens),
+            eos_token_id=request.eos_token_id,
         )
 
     def _find_request(self, request_id: str) -> _Request:
