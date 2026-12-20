@@ -463,3 +463,11 @@ Seq2 decode:                     █ (5ms)
 
 **Document Status:** Living document, updated as implementation progresses  
 **Last Updated:** December 19, 2026
+
+### Weight-only quantization (opt-in)
+
+`nanoserve/quantization.py` replaces eligible floating-point linear layers
+with per-output-channel int8 weights and float32 scales. The portable
+reference path prioritizes memory accounting and correctness; a fused GPU
+backend remains a separate optimization phase because the reference path
+dequantizes on each forward.
