@@ -7,3 +7,8 @@ project-level `engineering-learning` skill.
 Invoke it with `$engineering-learning <mode>`. After every implementation, run
 `$engineering-learning critic` followed by `$engineering-learning optimization
 gate` before declaring the change complete.
+
+The repository verifier is `python scripts/verify_learning_gates.py --base
+<base-commit>`. It requires both report classes whenever runtime, test,
+benchmark, example, dependency, or build files change; documentation-only
+changes are not forced to create quality reports.
