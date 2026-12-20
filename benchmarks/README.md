@@ -175,6 +175,13 @@ python benchmarks/compare_vllm.py
 - Use `python -m benchmarks.chunked_prefill_real --device cuda` for the
   synchronized Hugging Face CUDA integration comparison.
 
+### 11. SLO-Adaptive Prefill (`slo_prefill.py`)
+- Compares insertion, fair, adaptive, and `slo_adaptive` policies at 1, 4, 16,
+  and 32 concurrent mixed-length requests.
+- Reports TTFT percentiles, queue time, inter-token latency, prefill wait,
+  batch utilization, and memory.
+- `slo_prefill_real.py` repeats the matrix with TinyLlama on synchronized CUDA.
+
 ### 8. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
 - Same model, batch size, sequence length
