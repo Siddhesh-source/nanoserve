@@ -142,8 +142,9 @@ python benchmarks/compare_vllm.py
 - Speed-up factor
 - Quality verification
 - Requires target and draft models with identical tokenizers and vocabulary.
-- Greedy exactness is validated against target-only generation; sampling is a
-  separate phase because it needs probability acceptance/rejection.
+- Greedy exactness is validated token-for-token against target-only generation;
+  stochastic runs use probability-ratio acceptance and require distributional,
+  not identical-seed, validation.
 
 ### 7. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU

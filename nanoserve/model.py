@@ -229,6 +229,7 @@ class Model:
         max_new_tokens: int,
         draft_tokens: int = 4,
         eos_token_id: Optional[int] = None,
+        sampler: Optional[Sampler] = None,
     ) -> tuple[torch.Tensor, "SpeculativeStats"]:
         """Generate exact greedy output using ``draft_model`` proposals.
 
@@ -247,6 +248,7 @@ class Model:
             max_new_tokens,
             draft_tokens=draft_tokens,
             eos_token_id=eos_token_id,
+            sampler=sampler,
         )
 
 
