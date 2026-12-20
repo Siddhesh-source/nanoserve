@@ -46,13 +46,23 @@ def _cache_for(model: Model, device: str) -> PagedKVCache:
 
 
 def _run_request(
-    model: Model, cache: PagedKVCache, prompt: Tuple[int, ...], request_id: str
+    model: Model,
+    cache: PagedKVCache,
+    prompt: Tuple[int, ...],
+    request_id: str,
+    use_direct_attention: bool,
+    use_direct_llama: bool,
 ) -> Tuple[float, int]:
     """Run one request and return TTFT and prompt tokens sent to prefill."""
 
     scheduler = PrefillDecodeScheduler(cache, max_batch_size=1, prefill_budget_tokens=512)
     scheduler.submit(prompt, 1, request_id=request_id)
-    backend = HuggingFaceBackend(model, cache)
+    backend = HuggingFaceBackend(
+        model,
+        cache,
+        use_direct_attention=use_direct_attention,
+        use_direct_llama=use_direct_llama,
+    )
     if cache.config.device != "cpu":
         torch.cuda.synchronize(cache.config.device)
     started = time.perf_counter()
@@ -66,7 +76,12 @@ def _run_request(
 
 
 def run_real_prefix_benchmark(
-    model_name: str, device: str, prompt_token_count: int = 32, repetitions: int = 3
+    model_name: str,
+    device: str,
+    prompt_token_count: int = 32,
+    repetitions: int = 3,
+    use_direct_attention: bool = True,
+    use_direct_llama: bool = False,
 ) -> List[Dict[str, float]]:
     """Run cold and warm requests against one real Hugging Face model."""
 
@@ -85,14 +100,37 @@ def run_real_prefix_benchmark(
     prefix_length -= prefix_length % 4
 
     # Warm CUDA kernels and allocator paths before collecting either arm.
-    _run_request(model, _cache_for(model, device), prompt, "warmup")
+    _run_request(
+        model,
+        _cache_for(model, device),
+        prompt,
+        "warmup",
+        use_direct_attention,
+        use_direct_llama,
+    )
     rows = []
     for trial in range(1, repetitions + 1):
         cold_cache = _cache_for(model, device)
-        cold_ttft, cold_prefill = _run_request(model, cold_cache, prompt, f"cold-{trial}")
+        cold_ttft, cold_prefill = _run_request(
+            model, cold_cache, prompt, f"cold-{trial}", use_direct_attention, use_direct_llama
+        )
         warm_cache = _cache_for(model, device)
-        _run_request(model, warm_cache, prompt[:prefix_length], f"seed-{trial}")
-        warm_ttft, warm_prefill = _run_request(model, warm_cache, prompt, f"warm-{trial}")
+        _run_request(
+            model,
+            warm_cache,
+            prompt[:prefix_length],
+            f"seed-{trial}",
+            use_direct_attention,
+            use_direct_llama,
+        )
+        warm_ttft, warm_prefill = _run_request(
+            model,
+            warm_cache,
+            prompt,
+            f"warm-{trial}",
+            use_direct_attention,
+            use_direct_llama,
+        )
         rows.append(
             {
                 "trial": float(trial),
@@ -118,9 +156,17 @@ def main() -> None:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--prompt-tokens", type=int, default=32)
     parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument("--backend", choices=("direct", "generic"), default="direct")
     parser.add_argument("--output-dir", type=Path, default=Path("results"))
     args = parser.parse_args()
-    rows = run_real_prefix_benchmark(args.model, args.device, args.prompt_tokens, args.repetitions)
+    rows = run_real_prefix_benchmark(
+        args.model,
+        args.device,
+        args.prompt_tokens,
+        args.repetitions,
+        use_direct_attention=args.backend == "direct",
+        use_direct_llama=args.backend == "direct",
+    )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     output = args.output_dir / "prefix_cache_real.csv"
     with output.open("w", newline="", encoding="utf-8") as file:

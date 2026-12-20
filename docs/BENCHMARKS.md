@@ -17,6 +17,7 @@ numbers do not prove.
 | Attention kernel | Direct paged versus compact reference attention | Fixed-seed tensor microbenchmark at 1/4/16/32 rows | [Direct paged attention](benchmarks/direct-paged-attention.md) |
 | Prefix cache policy | Cold versus repeated-prefix prefill work | Scheduler/cache counting backend at 1/4/16/32 sequences | [Prefix KV cache](benchmarks/prefix-cache.md) |
 | Prefix cache optimization | Lookup, cumulative reuse, eviction, and telemetry regression | Exact cache lifecycle tests plus policy benchmark | [Prefix-cache optimization](benchmarks/prefix-cache-optimization.md) |
+| Direct Llama decode | Opt-in paged Llama path versus generic backend | TinyLlama 1.1B, RTX 3050, correctness and TTFT comparison | [Direct Llama phase](phase-9-direct-llama.md) |
 
 ## Reproduction commands
 
