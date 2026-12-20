@@ -41,7 +41,7 @@ state.
 | EOS and max length | Scheduler lifecycle plus `eos_token_id` propagation | Completion releases cache and backend state |
 | Failure cleanup | Scheduler `_fail_requests` and backend `release` | Commit-failure regression confirms zero request blocks |
 | Observability | `scheduler.metrics()` | Proposed, accepted, fallback, rollback, and acceptance rate |
-| Real benchmark | `benchmarks/speculative_scheduler.py` | 1/4/16/32 concurrency, warmups, repetitions, latency, throughput, cache, GPU memory |
+| Real benchmark | `benchmarks/speculative_scheduler.py` | 1/4/16/32 concurrency, warmups, repetitions, latency, throughput, cache, GPU memory, and legacy/direct comparison |
 
 ## Verification performed
 
@@ -56,6 +56,26 @@ Face target-only reference. This is a correctness result, not a performance
 result. The current local PyTorch installation is CPU-only, so no CUDA
 throughput number is claimed here.
 
+### Local A/B harness smoke
+
+The comparison harness was executed with `hf-internal-testing/tiny-random-
+GPTNeoXForCausalLM` as both target and draft on the local CPU, FP32, one
+repetition, zero warmups, and one generated token. This deliberately small run
+validates orchestration and direct-versus-legacy accounting; it is not evidence
+for the RTX 3050 serving target.
+
+| Concurrent requests | Legacy commit ms | Direct commit ms | Direct reduction |
+|---:|---:|---:|---:|
+| 1 | 18.439 | 12.700 | 31.1% |
+| 4 | 53.045 | 44.038 | 17.0% |
+| 16 | 214.007 | 185.639 | 13.3% |
+| 32 | 427.613 | 358.246 | 16.2% |
+
+All four smoke points had 100% acceptance. Because this was a single cold CPU
+measurement with a same-size draft, the result is limited to confirming that
+direct commit removes work relative to the retained legacy path. It does not
+establish speculative speedup over normal decoding.
+
 ## Reproduction
 
 Use a target and a smaller compatible draft with the same tokenizer vocabulary:
@@ -69,22 +89,22 @@ python -m benchmarks.speculative_scheduler \
   --output results/speculative_scheduler.csv
 ```
 
-The CSV contains one row per repetition for normal and speculative modes at
-1, 4, 16, and 32 concurrent requests. Report median elapsed time and
+The CSV contains one row per repetition for normal, `speculative_legacy`, and
+`speculative_direct` modes at 1, 4, 16, and 32 concurrent requests. The legacy
+row is the previous implementation's second-prefill commit and the direct row
+is the optimized verified-KV commit. Report median elapsed time and
 throughput per concurrency, plus p95 TTFT, p95 inter-token latency, acceptance
 rate, fallback tokens, and peak GPU memory. Compare modes only when target,
 prompt, output budget, dtype, device, and repetition policy are identical.
 
 ## Known limitation and next optimization
 
-The current backend verifies from the full logical context and then calls the
-normal prefill machinery to materialize accepted K/V tensors. This preserves a
-single authoritative cache and makes rollback straightforward, but it can
-duplicate target work. The next optimization is to capture the target's
-verified K/V outputs during verification and commit those tensors directly into
-the paged cache, with an explicit rejection truncation test. Until then, this
-phase is complete for lifecycle correctness but is not promoted as a serving
-throughput improvement.
+The current backend verifies from the full logical context. The direct path now
+captures the final target K/V state and writes only the accepted suffix into
+the paged cache. The benchmark retains the previous second-prefill path as a
+controlled legacy comparison. A real CUDA speedup is still not claimed until a
+compatible smaller draft model is measured on the RTX 3050; same-model CPU
+results are useful for regression detection, not serving-performance claims.
 
 ## Research basis
 

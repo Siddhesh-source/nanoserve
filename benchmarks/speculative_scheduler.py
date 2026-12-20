@@ -39,6 +39,7 @@ def _run_case(
     concurrency: int,
     max_new_tokens: int,
     speculative_tokens: int,
+    direct_speculative_kv: bool = True,
 ) -> Dict[str, float | int | str]:
     """Run one concurrency point through the complete scheduler path."""
 
@@ -53,7 +54,12 @@ def _run_case(
     )
     for index in range(concurrency):
         scheduler.submit(prompt_tokens, max_new_tokens, request_id=f"request-{index}")
-    backend = HuggingFaceBackend(model, cache, draft_model=draft_model)
+    backend = HuggingFaceBackend(
+        model,
+        cache,
+        draft_model=draft_model,
+        direct_speculative_kv=direct_speculative_kv,
+    )
     if model.device.startswith("cuda"):
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
@@ -113,10 +119,15 @@ def run(
     prompt_tokens = tuple(model.encode(prompt)[0].tolist())
     rows: List[Dict[str, float | int | str]] = []
     for concurrency in (1, 4, 16, 32):
-        cases = [("normal", None, 0)]
+        cases = [("normal", None, 0, True)]
         if draft_model is not None:
-            cases.append(("speculative", draft_model, 4))
-        for mode, case_draft, speculative_tokens in cases:
+            cases.extend(
+                [
+                    ("speculative_legacy", draft_model, 4, False),
+                    ("speculative_direct", draft_model, 4, True),
+                ]
+            )
+        for mode, case_draft, speculative_tokens, direct_speculative_kv in cases:
             for _ in range(warmups):
                 _run_case(
                     model,
@@ -125,6 +136,7 @@ def run(
                     concurrency,
                     max_new_tokens,
                     speculative_tokens,
+                    direct_speculative_kv,
                 )
             for repetition in range(repetitions):
                 rows.append(
@@ -138,6 +150,7 @@ def run(
                             concurrency,
                             max_new_tokens,
                             speculative_tokens,
+                            direct_speculative_kv,
                         ),
                     }
                 )

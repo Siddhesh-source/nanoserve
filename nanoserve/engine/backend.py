@@ -12,7 +12,7 @@ from transformers.models.gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..cache import PagedKVCache
 from ..paged_attention import paged_decode_attention
 from ..sampling import Sampler
-from ..speculative import speculative_generate
+from ..speculative import LegacyPast, speculative_generate_with_cache
 from .types import ModelBatchItem, SpeculativeDecodeResult
 
 
@@ -32,6 +32,7 @@ class HuggingFaceBackend:
         use_direct_attention: bool = True,
         use_direct_llama: bool = False,
         draft_model: Optional[Any] = None,
+        direct_speculative_kv: bool = True,
     ) -> None:
         self.model = model
         self.cache = cache
@@ -39,8 +40,11 @@ class HuggingFaceBackend:
         self.use_direct_attention = use_direct_attention
         self.use_direct_llama = use_direct_llama
         self.draft_model = draft_model
+        self.direct_speculative_kv = direct_speculative_kv
         self._fresh_prefill_requests: set[str] = set()
-        self._pending_speculative: Dict[str, Optional[Tuple[ModelBatchItem, Tuple[int, ...]]]] = {}
+        self._pending_speculative: Dict[
+            str, Optional[Tuple[ModelBatchItem, Tuple[int, ...], LegacyPast]]
+        ] = {}
 
     @property
     def speculative_available(self) -> bool:
@@ -137,7 +141,7 @@ class HuggingFaceBackend:
             if not context:
                 raise ValueError("speculative decode requires full context_tokens")
             prompt = torch.tensor([context], device=self.model.device, dtype=torch.long)
-            generated, stats = speculative_generate(
+            generated, stats, target_past = speculative_generate_with_cache(
                 self.model,
                 self.draft_model,
                 prompt,
@@ -155,7 +159,7 @@ class HuggingFaceBackend:
                 stats.accepted_tokens,
                 stats.fallback_tokens,
             )
-            self._pending_speculative[item.request_id] = (item, tokens)
+            self._pending_speculative[item.request_id] = (item, tokens, target_past)
         return results
 
     @torch.no_grad()
@@ -165,17 +169,22 @@ class HuggingFaceBackend:
         pending = self._pending_speculative.pop(item.request_id, None)
         if pending is None:
             return
-        pending_item, pending_tokens = pending
+        pending_item, pending_tokens, target_past = pending
         if pending_tokens != tokens or pending_item.sequence_length != item.sequence_length:
             raise ValueError("speculative commit does not match verified backend state")
-        commit_item = ModelBatchItem(
-            request_id=item.request_id,
-            token_ids=tokens,
-            block_table=self.cache.get_block_table(item.request_id),
-            sequence_length=item.sequence_length,
-            sampler=item.sampler,
-        )
-        self._prefill_group((commit_item,))
+        if len(target_past) != self.cache.config.num_layers:
+            raise ValueError("speculative target cache has an incompatible layer count")
+        if not self.direct_speculative_kv:
+            commit_item = ModelBatchItem(
+                request_id=item.request_id,
+                token_ids=tokens,
+                block_table=self.cache.get_block_table(item.request_id),
+                sequence_length=item.sequence_length,
+                sampler=item.sampler,
+            )
+            self._prefill_group((commit_item,))
+            return
+        self._write_new_kv(item, target_past, len(tokens))
 
     def _supports_direct_gpt_neox(self) -> bool:
         """Return whether the wrapped model exposes the GPT-NeoX internals we use."""

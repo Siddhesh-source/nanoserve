@@ -149,6 +149,9 @@ python benchmarks/compare_vllm.py
 ### 7. Scheduler Speculative Decoding (`speculative_scheduler.py`)
 - Runs normal and scheduler-integrated paths at 1, 4, 16, and 32 concurrent
   requests.
+- When a draft model is supplied, reports both `speculative_legacy` (the
+  previous re-prefill commit) and `speculative_direct` (direct verified-KV
+  commit) under the same workload.
 - Reports throughput, TTFT, inter-token latency, batch utilization, acceptance,
   fallback count, and GPU memory.
 - Requires a target/draft pair with identical tokenizers for speculative rows;
