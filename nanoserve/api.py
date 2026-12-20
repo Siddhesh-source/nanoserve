@@ -7,7 +7,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, cast
 
 import torch
 from fastapi import FastAPI, Request
@@ -268,13 +268,13 @@ class InferenceService:
                 snapshot = self.scheduler.get_request(request_id)
             except KeyError:
                 continue
-            generated = tuple(snapshot["generated_tokens"])
+            generated = cast(Tuple[int, ...], snapshot["generated_tokens"])
             for token_id in generated[state.emitted_tokens :]:
                 text = self.model.decode([token_id])
                 state.emitted_tokens += 1
                 state.completion_tokens += 1
                 await state.events.put(_StreamEvent(text=text, token_id=token_id))
-            phase = snapshot["phase"]
+            phase = cast(str, snapshot["phase"])
             if phase in {
                 RequestPhase.COMPLETED.value,
                 RequestPhase.CANCELLED.value,

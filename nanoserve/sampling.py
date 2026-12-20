@@ -198,8 +198,12 @@ class Sampler:
         elif self.strategy == "temperature":
             return sample_with_temperature(logits, self.temperature)
         elif self.strategy == "top_k":
+            if self.top_k is None:
+                raise ValueError("top_k must be configured for top_k sampling")
             return top_k_sampling(logits, self.top_k, self.temperature)
         elif self.strategy == "top_p":
+            if self.top_p is None:
+                raise ValueError("top_p must be configured for top_p sampling")
             return top_p_sampling(logits, self.top_p, self.temperature)
         else:
             raise ValueError(f"Unknown strategy: {self.strategy}")
