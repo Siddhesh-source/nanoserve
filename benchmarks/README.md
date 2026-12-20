@@ -157,6 +157,13 @@ python benchmarks/compare_vllm.py
 - Requires a target/draft pair with identical tokenizers for speculative rows;
   omit `--draft-model` to generate only the normal baseline.
 
+### 9. Fused Paged Attention (`paged_attention.py`)
+- Runs row-wise reference, vectorized SDPA, compact dense, and Triton timing
+  columns at batch sizes 1, 4, 16, and 32.
+- The Triton column is emitted only on a CUDA device and requires the optional
+  Linux Triton dependency.
+- This is a tensor microbenchmark, not end-to-end model serving throughput.
+
 ### 8. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
 - Same model, batch size, sequence length

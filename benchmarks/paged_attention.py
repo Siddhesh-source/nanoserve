@@ -58,6 +58,21 @@ def run(device: str, output_dir: Path, seed: int = 42) -> Path:
             torch.cuda.synchronize()
         vectorized_ms = (time.perf_counter() - start) * 1000 / 10
 
+        triton_ms = None
+        if resolved_device.type == "cuda":
+            for _ in range(5):
+                paged_decode_attention(
+                    query, key_blocks, value_blocks, lengths, block_size, use_triton=True
+                )
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            for _ in range(10):
+                paged_decode_attention(
+                    query, key_blocks, value_blocks, lengths, block_size, use_triton=True
+                )
+            torch.cuda.synchronize()
+            triton_ms = (time.perf_counter() - start) * 1000 / 10
+
         compact_keys = key_blocks.reshape(batch_size, -1, heads, head_dim)[:, :sequence_length]
         compact_values = value_blocks.reshape(batch_size, -1, heads, head_dim)[:, :sequence_length]
         compact_keys = compact_keys.transpose(1, 2)
@@ -76,6 +91,7 @@ def run(device: str, output_dir: Path, seed: int = 42) -> Path:
                 "device": str(resolved_device),
                 "paged_ms": paged_ms,
                 "vectorized_ms": vectorized_ms,
+                "triton_ms": triton_ms,
                 "compact_ms": compact_ms,
                 "paged_memory_bytes": key_blocks.numel() * key_blocks.element_size() * 2,
                 "compact_memory_bytes": compact_keys.numel() * compact_keys.element_size() * 2,
