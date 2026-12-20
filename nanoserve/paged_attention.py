@@ -16,6 +16,7 @@ def paged_decode_attention(
     current_keys: Optional[torch.Tensor] = None,
     current_values: Optional[torch.Tensor] = None,
     use_sdpa: bool = False,
+    use_triton: bool = False,
 ) -> torch.Tensor:
     """Compute one decode attention step directly from paged KV blocks.
 
@@ -31,6 +32,7 @@ def paged_decode_attention(
             1, head_dim)``.
         current_values: Optional current-token values with the same shape as
             ``current_keys``.
+        use_triton: Use the optional CUDA Triton kernel when ``True``.
 
     Returns:
         Attention output with shape ``(batch, query_heads, 1, head_dim)``.
@@ -70,6 +72,20 @@ def paged_decode_attention(
             raise ValueError("current KV tensors must have shape (batch, kv_heads, 1, head_dim)")
     elif current_values is not None:
         raise ValueError("current_keys and current_values must be provided together")
+
+    if use_triton:
+        from .triton_attention import triton_decode_attention
+
+        return triton_decode_attention(
+            query,
+            key_blocks,
+            value_blocks,
+            sequence_lengths,
+            block_size,
+            scale,
+            current_keys,
+            current_values,
+        )
 
     outputs = []
     resolved_scale = query.shape[-1] ** -0.5 if scale is None else scale

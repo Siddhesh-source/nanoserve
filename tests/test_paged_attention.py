@@ -82,6 +82,54 @@ def test_vectorized_sdpa_keeps_empty_rows_zero() -> None:
     assert torch.equal(actual[0], torch.zeros_like(actual[0]))
 
 
+def test_triton_path_is_not_used_without_cuda() -> None:
+    """The fused path must fail explicitly instead of silently changing paths."""
+
+    if torch.cuda.is_available():
+        pytest.skip("CPU-only guard is not applicable on CUDA hosts")
+    query = torch.ones((1, 1, 1, 4), dtype=torch.float32)
+    blocks = torch.ones((1, 1, 2, 1, 4), dtype=torch.float32)
+
+    with pytest.raises((RuntimeError, ValueError), match="Triton|CUDA"):
+        paged_decode_attention(query, blocks, blocks, (1,), 2, use_triton=True)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_triton_attention_matches_reference_with_mixed_lengths() -> None:
+    """CUDA Triton attention must match the reference including current KV."""
+
+    pytest.importorskip("triton")
+    torch.manual_seed(11)
+    query = torch.randn((3, 4, 1, 8), device="cuda", dtype=torch.float32)
+    keys = torch.randn((3, 3, 4, 2, 8), device="cuda", dtype=torch.float32)
+    values = torch.randn_like(keys)
+    current_keys = torch.randn((3, 2, 1, 8), device="cuda", dtype=torch.float32)
+    current_values = torch.randn_like(current_keys)
+    lengths = (0, 5, 9)
+
+    reference = paged_decode_attention(
+        query,
+        keys,
+        values,
+        lengths,
+        4,
+        current_keys=current_keys,
+        current_values=current_values,
+    )
+    fused = paged_decode_attention(
+        query,
+        keys,
+        values,
+        lengths,
+        4,
+        current_keys=current_keys,
+        current_values=current_values,
+        use_triton=True,
+    )
+
+    assert torch.allclose(fused, reference, rtol=2e-3, atol=2e-3)
+
+
 def test_paged_attention_rejects_incompatible_head_counts() -> None:
     """Invalid GQA dimensions should fail before producing misleading output."""
 
