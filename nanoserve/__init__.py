@@ -21,6 +21,7 @@ from .engine import (
     RequestPhase,
 )
 from .scheduler import ContinuousBatchScheduler, SequenceSnapshot, SequenceStatus
+from .quantization import QuantizationConfig, QuantizationStats, QuantizedLinear, quantize_model
 
 __all__ = [
     "CacheCapacityError",
@@ -34,6 +35,10 @@ __all__ = [
     "RequestPhase",
     "SequenceSnapshot",
     "SequenceStatus",
+    "QuantizationConfig",
+    "QuantizationStats",
+    "QuantizedLinear",
+    "quantize_model",
 ]
 # from .scheduler import ContinuousBatchScheduler
 # from .sampling import Sampler

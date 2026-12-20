@@ -182,6 +182,14 @@ python benchmarks/compare_vllm.py
   batch utilization, and memory.
 - `slo_prefill_real.py` repeats the matrix with TinyLlama on synchronized CUDA.
 
+### 12. Weight-only Quantization (`quantization.py`)
+
+- Compares floating-point and portable per-output-channel int8 weights.
+- Reports whole-model storage, fixed calibration perplexity, median forward
+  latency, and forward throughput.
+- The reference path dequantizes weights for each forward, so it is a memory
+  baseline and not a GPU speedup claim.
+
 ### 8. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
 - Same model, batch size, sequence length
