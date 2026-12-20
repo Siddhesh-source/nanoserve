@@ -27,6 +27,19 @@ class ModelBatchItem:
     block_table: Tuple[int, ...]
     sequence_length: int
     sampler: Optional[Sampler] = None
+    context_tokens: Tuple[int, ...] = ()
+    remaining_tokens: int = 0
+    eos_token_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class SpeculativeDecodeResult:
+    """Verified tokens and accounting returned by a speculative backend step."""
+
+    tokens: Tuple[int, ...]
+    proposed_tokens: int
+    accepted_tokens: int
+    fallback_tokens: int
 
 
 class InferenceBackend(Protocol):

@@ -146,7 +146,15 @@ python benchmarks/compare_vllm.py
   stochastic runs use probability-ratio acceptance and require distributional,
   not identical-seed, validation.
 
-### 7. vLLM Comparison (`compare_vllm.py`)
+### 7. Scheduler Speculative Decoding (`speculative_scheduler.py`)
+- Runs normal and scheduler-integrated paths at 1, 4, 16, and 32 concurrent
+  requests.
+- Reports throughput, TTFT, inter-token latency, batch utilization, acceptance,
+  fallback count, and GPU memory.
+- Requires a target/draft pair with identical tokenizers for speculative rows;
+  omit `--draft-model` to generate only the normal baseline.
+
+### 8. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
 - Same model, batch size, sequence length
 - Gap analysis

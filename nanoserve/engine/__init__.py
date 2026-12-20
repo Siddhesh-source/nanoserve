@@ -2,7 +2,7 @@
 
 from .backend import HuggingFaceBackend
 from .scheduler import EngineStepResult, PrefillDecodeScheduler
-from .types import InferenceBackend, ModelBatchItem, RequestPhase
+from .types import InferenceBackend, ModelBatchItem, RequestPhase, SpeculativeDecodeResult
 
 __all__ = [
     "EngineStepResult",
@@ -11,4 +11,5 @@ __all__ = [
     "ModelBatchItem",
     "PrefillDecodeScheduler",
     "RequestPhase",
+    "SpeculativeDecodeResult",
 ]
