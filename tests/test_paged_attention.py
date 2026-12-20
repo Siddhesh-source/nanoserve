@@ -37,6 +37,51 @@ def test_paged_attention_matches_dense_gqa_reference() -> None:
     assert torch.allclose(actual, expected, rtol=1e-6, atol=1e-6)
 
 
+def test_vectorized_sdpa_matches_reference_with_current_tokens() -> None:
+    """The batched SDPA path must preserve masked, grouped-attention semantics."""
+
+    torch.manual_seed(7)
+    query = torch.randn((3, 4, 1, 8), dtype=torch.float32)
+    keys = torch.randn((3, 3, 4, 2, 8), dtype=torch.float32)
+    values = torch.randn_like(keys)
+    current_keys = torch.randn((3, 2, 1, 8), dtype=torch.float32)
+    current_values = torch.randn_like(current_keys)
+    lengths = (0, 5, 9)
+
+    reference = paged_decode_attention(
+        query,
+        keys,
+        values,
+        lengths,
+        4,
+        current_keys=current_keys,
+        current_values=current_values,
+    )
+    vectorized = paged_decode_attention(
+        query,
+        keys,
+        values,
+        lengths,
+        4,
+        current_keys=current_keys,
+        current_values=current_values,
+        use_sdpa=True,
+    )
+
+    assert torch.allclose(vectorized, reference, rtol=1e-5, atol=1e-5)
+
+
+def test_vectorized_sdpa_keeps_empty_rows_zero() -> None:
+    """A row with no historical or current KV must not produce NaNs."""
+
+    query = torch.ones((2, 2, 1, 4), dtype=torch.float32)
+    blocks = torch.randn((2, 2, 2, 1, 4), dtype=torch.float32)
+
+    actual = paged_decode_attention(query, blocks, blocks, (0, 3), 2, use_sdpa=True)
+
+    assert torch.equal(actual[0], torch.zeros_like(actual[0]))
+
+
 def test_paged_attention_rejects_incompatible_head_counts() -> None:
     """Invalid GQA dimensions should fail before producing misleading output."""
 
