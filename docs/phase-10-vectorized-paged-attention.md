@@ -70,10 +70,8 @@ the same workload and synchronization before changing the default path.
 
 ## Remaining blocker and next experiment
 
-The remaining performance ceiling is GPU kernel fusion: projection, block
-addressing, masking, and attention should avoid intermediate materialization.
-The next valid experiment is a Triton or CUDA implementation on a compatible
-Linux/CUDA lane, compared against both the generic backend and this vectorized
-fallback at concurrency 1, 4, 16, and 32. Until that evidence exists, the
-generic backend remains the safe default and the Llama direct path remains
-opt-in.
+The next experiment was completed in [Fused Paged Attention](benchmarks/fused-paged-attention.md):
+an opt-in Triton online-softmax kernel now avoids compact-KV staging and beats
+vectorized SDPA by 55.3-58.2% in the controlled RTX 3050 tensor benchmark.
+This does not establish an end-to-end model serving speedup, so the generic
+backend remains the safe default and the Llama direct path remains opt-in.

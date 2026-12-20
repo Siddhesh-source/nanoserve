@@ -70,8 +70,8 @@ if triton is not None:
             slot = positions % block_size
             key_offset = (
                 batch * key_stride_batch
-                + block_index * key_stride_block
-                + slot * key_stride_slot
+                + block_index[:, None] * key_stride_block
+                + slot[:, None] * key_stride_slot
                 + kv_head * key_stride_head
                 + dimensions[None, :] * key_stride_dim
             )
