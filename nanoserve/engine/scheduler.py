@@ -53,6 +53,8 @@ class PrefillDecodeScheduler:
         prefill_policy: str = "insertion",
         prefill_chunk_size: int = 32,
         adaptive_short_threshold: Optional[int] = None,
+        adaptive_slo_wait_steps: int = 1,
+        adaptive_slo_max_concurrency: int = 16,
     ) -> None:
         if max_batch_size <= 0:
             raise ValueError("max_batch_size must be positive")
@@ -60,12 +62,18 @@ class PrefillDecodeScheduler:
             raise ValueError("prefill_budget_tokens must be positive")
         if speculative_tokens < 0:
             raise ValueError("speculative_tokens must be non-negative")
-        if prefill_policy not in {"fair", "insertion", "adaptive"}:
-            raise ValueError("prefill_policy must be 'fair', 'insertion', or 'adaptive'")
+        if prefill_policy not in {"fair", "insertion", "adaptive", "slo_adaptive"}:
+            raise ValueError(
+                "prefill_policy must be 'fair', 'insertion', 'adaptive', or 'slo_adaptive'"
+            )
         if prefill_chunk_size <= 0:
             raise ValueError("prefill_chunk_size must be positive")
         if adaptive_short_threshold is not None and adaptive_short_threshold <= 0:
             raise ValueError("adaptive_short_threshold must be positive when provided")
+        if adaptive_slo_wait_steps < 0:
+            raise ValueError("adaptive_slo_wait_steps must be non-negative")
+        if adaptive_slo_max_concurrency <= 0:
+            raise ValueError("adaptive_slo_max_concurrency must be positive")
         self.cache = cache
         self.max_batch_size = max_batch_size
         self.prefill_budget_tokens = prefill_budget_tokens
@@ -73,6 +81,8 @@ class PrefillDecodeScheduler:
         self.prefill_policy = prefill_policy
         self.prefill_chunk_size = prefill_chunk_size
         self.adaptive_short_threshold = adaptive_short_threshold
+        self.adaptive_slo_wait_steps = adaptive_slo_wait_steps
+        self.adaptive_slo_max_concurrency = adaptive_slo_max_concurrency
         self._waiting: List[_Request] = []
         self._running: Dict[str, _Request] = {}
         self._terminal: Dict[str, _Request] = {}
@@ -87,6 +97,7 @@ class PrefillDecodeScheduler:
         self._speculative_rollbacks = 0
         self._prefill_cursor: Optional[str] = None
         self._prefill_chunks = 0
+        self._slo_isolation_steps = 0
 
     def submit(
         self,
@@ -246,6 +257,7 @@ class PrefillDecodeScheduler:
                 else 0.0
             ),
             "prefill_chunks": float(self._prefill_chunks),
+            "slo_isolation_steps": float(self._slo_isolation_steps),
             "p95_prefill_wait_steps": self._percentile(
                 [float(request.prefill_wait_steps) for request in terminal], 0.95
             ),
@@ -359,7 +371,18 @@ class PrefillDecodeScheduler:
                 for request in candidates
                 if len(request.prompt_tokens) - request.prefill_position <= threshold
             ]
-            if short_candidates:
+            isolate_short = bool(short_candidates)
+            if self.prefill_policy == "slo_adaptive":
+                isolate_short = bool(short_candidates) and (
+                    len(candidates) <= self.adaptive_slo_max_concurrency
+                    or any(
+                        request.prefill_wait_steps >= self.adaptive_slo_wait_steps
+                        for request in short_candidates
+                    )
+                )
+                if isolate_short:
+                    self._slo_isolation_steps += 1
+            if isolate_short:
                 for request in short_candidates:
                     if budget <= 0:
                         break

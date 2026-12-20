@@ -193,6 +193,63 @@ def test_adaptive_prefill_threshold_controls_isolation() -> None:
     assert scheduler.get_request("medium")["phase"] == RequestPhase.PREFILL.value
 
 
+def test_slo_adaptive_waits_for_pressure_before_isolating_short_requests() -> None:
+    """SLO-adaptive uses insertion under pressure, then serves waited shorts."""
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(64, 4, 1, 1, 2)),
+        max_batch_size=3,
+        prefill_budget_tokens=4,
+        prefill_policy="slo_adaptive",
+        prefill_chunk_size=2,
+        adaptive_slo_max_concurrency=2,
+        adaptive_slo_wait_steps=1,
+    )
+    scheduler.submit(tuple(range(8)), 1, request_id="long")
+    scheduler.submit((9, 10), 1, request_id="short")
+    scheduler.submit((11, 12), 1, request_id="short-2")
+    backend = FakeBackend()
+
+    first = scheduler.step(backend)
+    second = scheduler.step(backend)
+
+    assert first.completed == ()
+    assert [item.request_id for item in backend.prefill_batches[0]] == ["long"]
+    assert second.completed == ("short", "short-2")
+    assert scheduler.metrics()["slo_isolation_steps"] == 1.0
+
+
+def test_slo_adaptive_rejects_invalid_policy_controls() -> None:
+    """SLO controls reject invalid wait and pressure values."""
+
+    cache = PagedKVCache(KVCacheConfig(16, 4, 1, 1, 2))
+    with pytest.raises(ValueError, match="adaptive_slo_wait_steps"):
+        PrefillDecodeScheduler(cache, 2, prefill_policy="slo_adaptive", adaptive_slo_wait_steps=-1)
+    with pytest.raises(ValueError, match="adaptive_slo_max_concurrency"):
+        PrefillDecodeScheduler(
+            cache, 2, prefill_policy="slo_adaptive", adaptive_slo_max_concurrency=0
+        )
+
+
+def test_slo_adaptive_makes_progress_for_long_only_workload() -> None:
+    """SLO-adaptive must not stall when no short request is present."""
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(64, 4, 1, 1, 2)),
+        max_batch_size=1,
+        prefill_budget_tokens=4,
+        prefill_policy="slo_adaptive",
+        prefill_chunk_size=2,
+    )
+    request_id = scheduler.submit(tuple(range(8)), 1, request_id="long")
+    backend = FakeBackend()
+
+    result = scheduler.step(backend)
+
+    assert result.prefilled_tokens == 4
+    assert scheduler.get_request(request_id)["phase"] == RequestPhase.PREFILL.value
+
+
 def test_scheduler_skips_cached_prompt_prefix() -> None:
     """A complete cached prefix is omitted from the next backend prefill batch."""
 
