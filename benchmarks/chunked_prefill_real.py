@@ -100,7 +100,7 @@ def run(
     )
     short_prompt = long_prompt[:short_prompt_tokens]
     rows: List[Dict[str, float | int | str]] = []
-    for policy in ("insertion", "fair"):
+    for policy in ("insertion", "fair", "adaptive"):
         for _ in range(warmups):
             _run_case(model, long_prompt, short_prompt, policy, budget, chunk_size, max_new_tokens)
         for repetition in range(repetitions):

@@ -164,8 +164,8 @@ python benchmarks/compare_vllm.py
   Linux Triton dependency.
 - This is a tensor microbenchmark, not end-to-end model serving throughput.
 
-### 10. Fair Chunked Prefill (`chunked_prefill.py`)
-- Compares insertion-order and fair round-robin chunk allocation on a mixed
+### 10. Chunked Prefill Policies (`chunked_prefill.py`)
+- Compares insertion-order, fair round-robin, and adaptive chunk allocation on a mixed
   long-prompt/short-prompt workload.
 - Reports p95 TTFT, p95 inter-token latency, prefill wait steps, and scheduler
   chunk counts.

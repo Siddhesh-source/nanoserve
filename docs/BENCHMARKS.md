@@ -20,7 +20,7 @@ numbers do not prove.
 | Direct Llama decode | Opt-in paged Llama path versus generic backend | TinyLlama 1.1B, RTX 3050, correctness and TTFT comparison | [Direct Llama phase](phase-9-direct-llama.md) |
 | Vectorized paged attention | Row-wise reference versus batched SDPA staging | Fixed-seed tensor benchmark at 1/4/16/32 rows | [Phase 10 report](phase-10-vectorized-paged-attention.md) |
 | Fused paged attention | Row-wise, vectorized SDPA, and opt-in Triton kernel | CUDA parity and synchronized batch 1/4/16/32 microbenchmark | [Fused paged attention](benchmarks/fused-paged-attention.md) |
-| Chunked prefill policy | Insertion-order versus fair round-robin prefill | Mixed 1,024-token and 8-token workload with bounded scheduler budget | [Fair chunked prefill](benchmarks/chunked-prefill.md) |
+| Chunked prefill policies | Insertion, fair round-robin, and adaptive prefill | Mixed long/short workload with bounded scheduler budget plus synchronized CUDA smoke | [Adaptive chunked prefill](benchmarks/chunked-prefill.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
 | Scheduler speculative decoding | Normal versus legacy/direct scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle, cache, and commit-path metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 

@@ -77,7 +77,7 @@ def run(
     prefill_budget_tokens: int = 64,
     prefill_chunk_size: int = 16,
 ) -> Path:
-    """Run both policies on the documented mixed workload and write CSV."""
+    """Run all prefill policies on the documented mixed workload and write CSV."""
 
     if long_prompt_tokens <= short_prompt_tokens:
         raise ValueError("long_prompt_tokens must exceed short_prompt_tokens")
@@ -89,7 +89,7 @@ def run(
             prefill_budget_tokens,
             prefill_chunk_size,
         )
-        for policy in ("insertion", "fair")
+        for policy in ("insertion", "fair", "adaptive")
     ]
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="", encoding="utf-8") as handle:
