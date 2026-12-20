@@ -207,6 +207,12 @@ class PrefillDecodeScheduler:
             "kv_padding_tokens": float(self.cache.padding_tokens),
             "prefix_entries": float(self.cache.prefix_entries),
             "prefix_blocks": float(self.cache.prefix_blocks),
+            "prefix_lookups": float(self.cache.prefix_lookups),
+            "prefix_hits": float(self.cache.prefix_hits),
+            "prefix_misses": float(self.cache.prefix_misses),
+            "prefix_hit_tokens": float(self.cache.prefix_hit_tokens),
+            "prefix_hit_rate": self.cache.prefix_hit_rate,
+            "prefix_evictions": float(self.cache.prefix_evictions),
         }
 
     def event_records(self) -> List[Dict[str, object]]:

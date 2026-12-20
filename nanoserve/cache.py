@@ -33,12 +33,13 @@ class _SequenceState:
     reserved_tokens: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass
 class _PrefixEntry:
     """Reusable complete-block prefix owned by the prefix index."""
 
     tokens: Tuple[int, ...]
     block_table: Tuple[int, ...]
+    last_access: int = 0
 
 
 class PagedKVCache:
@@ -60,6 +61,11 @@ class PagedKVCache:
         self._block_refcounts = [0] * config.num_blocks
         self._sequences: Dict[str, _SequenceState] = {}
         self._prefix_entries: Dict[Tuple[int, ...], _PrefixEntry] = {}
+        self._prefix_clock = 0
+        self._prefix_lookups = 0
+        self._prefix_hits = 0
+        self._prefix_hit_tokens = 0
+        self._prefix_evictions = 0
 
     @property
     def capacity_tokens(self) -> int:
@@ -117,6 +123,42 @@ class PagedKVCache:
             {block for entry in self._prefix_entries.values() for block in entry.block_table}
         )
 
+    @property
+    def prefix_lookups(self) -> int:
+        """Return the number of prefix-match requests."""
+
+        return self._prefix_lookups
+
+    @property
+    def prefix_hits(self) -> int:
+        """Return the number of requests that reused at least one prefix block."""
+
+        return self._prefix_hits
+
+    @property
+    def prefix_misses(self) -> int:
+        """Return the number of prefix-match requests with no reusable prefix."""
+
+        return self._prefix_lookups - self._prefix_hits
+
+    @property
+    def prefix_hit_tokens(self) -> int:
+        """Return the cumulative number of prompt tokens reused by matches."""
+
+        return self._prefix_hit_tokens
+
+    @property
+    def prefix_evictions(self) -> int:
+        """Return the number of reusable prefix entries evicted under pressure."""
+
+        return self._prefix_evictions
+
+    @property
+    def prefix_hit_rate(self) -> float:
+        """Return the fraction of prefix lookups that found a reusable prefix."""
+
+        return self._prefix_hits / self._prefix_lookups if self._prefix_lookups else 0.0
+
     def allocate_sequence(
         self,
         sequence_id: str,
@@ -137,7 +179,10 @@ class PagedKVCache:
         total_blocks = self._blocks_needed(capacity)
         if len(shared_blocks) > total_blocks:
             raise ValueError("prefix match exceeds reserved sequence capacity")
-        new_blocks = self._reserve_blocks(total_blocks - len(shared_blocks))
+        protected_prefix = tuple(prefix_tokens[:matched_tokens]) if prefix_tokens else ()
+        new_blocks = self._reserve_blocks(
+            total_blocks - len(shared_blocks), protected_prefix=protected_prefix
+        )
         for block in shared_blocks:
             self._block_refcounts[block] += 1
         blocks = shared_blocks + new_blocks
@@ -147,7 +192,11 @@ class PagedKVCache:
     def match_prefix(self, tokens: Tuple[int, ...]) -> int:
         """Return the longest complete-block cached prefix length."""
 
+        self._prefix_lookups += 1
         matched_tokens, _ = self._longest_prefix(tokens)
+        if matched_tokens:
+            self._prefix_hits += 1
+            self._prefix_hit_tokens += matched_tokens
         return matched_tokens
 
     def register_prefix(self, sequence_id: str, tokens: Tuple[int, ...]) -> int:
@@ -157,14 +206,17 @@ class PagedKVCache:
         complete_tokens = len(tokens) - len(tokens) % self.config.block_size
         if complete_tokens == 0 or complete_tokens > state.num_tokens:
             return 0
-        prefix = tuple(tokens[:complete_tokens])
-        block_count = self._blocks_needed(complete_tokens)
-        if prefix in self._prefix_entries:
-            return complete_tokens
-        block_table = tuple(state.block_table[:block_count])
-        for block in block_table:
-            self._block_refcounts[block] += 1
-        self._prefix_entries[prefix] = _PrefixEntry(prefix, block_table)
+        for end in range(self.config.block_size, complete_tokens + 1, self.config.block_size):
+            prefix = tuple(tokens[:end])
+            block_count = self._blocks_needed(end)
+            entry = self._prefix_entries.get(prefix)
+            if entry is not None:
+                self._touch_prefix(entry)
+                continue
+            block_table = tuple(state.block_table[:block_count])
+            for block in block_table:
+                self._block_refcounts[block] += 1
+            self._prefix_entries[prefix] = _PrefixEntry(prefix, block_table)
         return complete_tokens
 
     def clear_prefix_cache(self) -> None:
@@ -388,7 +440,11 @@ class PagedKVCache:
             raise ValueError("num_tokens must be a non-negative integer")
         return ceil(num_tokens / self.config.block_size)
 
-    def _reserve_blocks(self, count: int) -> Tuple[int, ...]:
+    def _reserve_blocks(
+        self, count: int, protected_prefix: Tuple[int, ...] = ()
+    ) -> Tuple[int, ...]:
+        if count > len(self._free_blocks):
+            self._evict_prefix_entries(count - len(self._free_blocks), protected_prefix)
         if count > len(self._free_blocks):
             raise CacheCapacityError(
                 f"Requested {count} blocks, but only {len(self._free_blocks)} remain"
@@ -418,15 +474,35 @@ class PagedKVCache:
         return replacement
 
     def _longest_prefix(self, tokens: Tuple[int, ...]) -> Tuple[int, Tuple[int, ...]]:
-        best: _PrefixEntry | None = None
-        for entry in self._prefix_entries.values():
-            if (
-                len(entry.tokens) <= len(tokens)
-                and tuple(tokens[: len(entry.tokens)]) == entry.tokens
-            ):
-                if best is None or len(entry.tokens) > len(best.tokens):
-                    best = entry
-        return (0, ()) if best is None else (len(best.tokens), best.block_table)
+        complete_tokens = len(tokens) - len(tokens) % self.config.block_size
+        for end in range(complete_tokens, 0, -self.config.block_size):
+            prefix = tuple(tokens[:end])
+            entry = self._prefix_entries.get(prefix)
+            if entry is not None:
+                self._touch_prefix(entry)
+                return end, entry.block_table
+        return 0, ()
+
+    def _touch_prefix(self, entry: _PrefixEntry) -> None:
+        self._prefix_clock += 1
+        entry.last_access = self._prefix_clock
+
+    def _evict_prefix_entries(
+        self, required_blocks: int, protected_prefix: Tuple[int, ...]
+    ) -> None:
+        """Evict least-recently-used entries until the requested blocks are free."""
+
+        candidates = sorted(
+            (entry for entry in self._prefix_entries.values() if entry.tokens != protected_prefix),
+            key=lambda entry: entry.last_access,
+        )
+        for entry in candidates:
+            if len(self._free_blocks) >= required_blocks:
+                break
+            self._prefix_entries.pop(entry.tokens, None)
+            for block in entry.block_table:
+                self._release_block(block)
+            self._prefix_evictions += 1
 
     def _get_state(self, sequence_id: str) -> _SequenceState:
         if sequence_id not in self._sequences:
