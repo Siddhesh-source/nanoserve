@@ -6,6 +6,33 @@
 
 NanoServe is a lightweight LLM serving engine implementing modern inference optimizations. This document describes the system architecture, component interactions, and design decisions.
 
+## Inference engine ownership
+
+The public `nanoserve.engine` import is now a compatibility package. Its
+implementation is split by change boundary:
+
+| Module | Owns | Must not own |
+| --- | --- | --- |
+| `nanoserve/engine/types.py` | Request phases, immutable batch items, backend protocol, and shared request state | Model execution or cache allocation |
+| `nanoserve/engine/backend.py` | Hugging Face prefill/decode, cache materialization, GPT-NeoX compatibility, and sampling calls | Admission, lifecycle, or HTTP concerns |
+| `nanoserve/engine/scheduler.py` | Admission, prefill/decode phase transitions, completion, cancellation, cleanup, and metrics | Transformer-family internals |
+| `nanoserve/engine/__init__.py` | Stable re-exports for existing callers | Business logic |
+
+```text
+API -> PrefillDecodeScheduler -> InferenceBackend
+             |                         |
+             v                         v
+          PagedKVCache        HuggingFaceBackend
+                                      |
+                                      v
+                             GPT-NeoX / HF model
+```
+
+The migration is intentionally a compatibility-preserving slice. Existing
+imports such as `from nanoserve.engine import HuggingFaceBackend` continue to
+work, while focused tests can target scheduler lifecycle, backend compatibility,
+and shared contracts independently.
+
 ## System Architecture
 
 ```
@@ -84,7 +111,7 @@ Content-Type: application/json
 }
 ```
 
-### 2. Scheduler (`scheduler.py`)
+### 2. Scheduler (`nanoserve/engine/scheduler.py`)
 
 **Responsibility:** Manage multiple concurrent requests efficiently
 
@@ -100,8 +127,8 @@ limits prompt work with a prefill budget, releases cache blocks on completion,
 cancellation, or backend failure, and records TTFT, queue, utilization, and KV
 capacity metrics. `HuggingFaceBackend` reconstructs model `past_key_values`
 from the authoritative paged cache and batches compatible prefill chunks plus
-decode requests. Direct non-contiguous paged attention remains a future kernel
-phase.
+decode requests. The current direct attention implementation is a readable
+reference path; fused kernel work remains a separate optimization phase.
 
 Phase 6 adds a GPT-NeoX-specific direct path: decode reads K/V from paged
 blocks through `paged_decode_attention` instead of compacting them first.
@@ -202,7 +229,7 @@ T4 GPU (16 GB):
 - Max tokens cached: ~68K
 ```
 
-### 4. Model Engine (`model.py`)
+### 4. Model Engine (`model.py` and `nanoserve/engine/backend.py`)
 
 **Responsibility:** Execute transformer forward pass
 

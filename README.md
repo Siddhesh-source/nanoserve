@@ -191,6 +191,7 @@ nanoserve/
 - [Architecture](docs/ARCHITECTURE.md) - System design and components
 - [Benchmarks](docs/BENCHMARKS.md) - Performance methodology
 - [OpenAI API phase](docs/phase-5-openai-api.md) - API contract and examples
+- [Modular engine phase](docs/phase-7-modular-engine.md) - Ownership map and migration rationale
 - [API Reference](docs/API.md) - REST API specification
 - [Contributing](CONTRIBUTING.md) - Contribution guidelines
 

@@ -1,0 +1,382 @@
+"""Model backend implementations for the inference engine."""
+
+import inspect
+from typing import Any, Dict, List, Mapping, Optional, Tuple, cast
+
+import torch
+from transformers.models.gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
+
+from ..cache import PagedKVCache
+from ..paged_attention import paged_decode_attention
+from ..sampling import Sampler
+from .types import InferenceBackend, ModelBatchItem
+
+
+class HuggingFaceBackend:
+    """Correctness-first Hugging Face backend for the integrated scheduler.
+
+    The adapter keeps per-request ``past_key_values`` and mirrors newly
+    produced K/V tensors into ``PagedKVCache``. Decode requests are padded into
+    one model forward pass, then compacted back to their real sequence lengths.
+    """
+
+    def __init__(
+        self,
+        model: Any,
+        cache: PagedKVCache,
+        sampler: Optional[Sampler] = None,
+    ) -> None:
+        self.model = model
+        self.cache = cache
+        self.sampler = sampler or Sampler(strategy="greedy")
+
+    @torch.no_grad()
+    def prefill(self, batch: Tuple[ModelBatchItem, ...]) -> None:
+        """Run prompt chunks and persist their K/V tensors in the paged cache."""
+
+        groups: Dict[Tuple[int, int], List[ModelBatchItem]] = {}
+        for item in batch:
+            groups.setdefault((len(item.token_ids), item.sequence_length), []).append(item)
+        for group in groups.values():
+            self._prefill_group(tuple(group))
+
+    @torch.no_grad()
+    def decode(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
+        """Run one decode token per request and return sampled token IDs."""
+
+        if not batch:
+            return {}
+        if self._supports_direct_gpt_neox():
+            return self._decode_gpt_neox_paged(batch)
+        past_by_request = self._past_batch_from_cache(batch)
+        past_key_values, lengths = self._pad_past(past_by_request)
+        max_length = max(lengths)
+        input_ids = torch.tensor(
+            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+        )
+        attention_mask = torch.zeros(
+            (len(batch), max_length + 1), device=self.model.device, dtype=torch.long
+        )
+        position_ids = torch.empty((len(batch), 1), device=self.model.device, dtype=torch.long)
+        for row, length in enumerate(lengths):
+            attention_mask[row, :length] = 1
+            attention_mask[row, max_length] = 1
+            position_ids[row, 0] = length
+        outputs = self.model.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=past_key_values,
+            use_cache=True,
+        )
+        legacy_past = self._as_legacy_past(outputs.past_key_values)
+        tokens = torch.stack(
+            [
+                (item.sampler or self.sampler)
+                .sample(outputs.logits[row : row + 1, -1, :])
+                .reshape(())
+                for row, item in enumerate(batch)
+            ]
+        )
+        for row, item in enumerate(batch):
+            compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
+            self._write_new_kv(item, compact_past, 1)
+        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
+
+    def _supports_direct_gpt_neox(self) -> bool:
+        """Return whether the wrapped model exposes the GPT-NeoX internals we use."""
+
+        model = getattr(self.model, "model", None)
+        return hasattr(model, "gpt_neox") and (
+            hasattr(model, "embed_out") or hasattr(model, "lm_head")
+        )
+
+    @staticmethod
+    def _resolve_rotary_embedding(attention: Any, transformer: Any) -> Any:
+        """Resolve GPT-NeoX rotary embeddings across Transformers versions."""
+
+        rotary_embedding = getattr(attention, "rotary_emb", None)
+        if rotary_embedding is None:
+            rotary_embedding = getattr(transformer, "rotary_emb", None)
+        if rotary_embedding is None and hasattr(attention, "_init_rope"):
+            attention._init_rope()
+            rotary_embedding = getattr(attention, "rotary_emb", None)
+        if rotary_embedding is None:
+            raise AttributeError("GPT-NeoX model exposes no compatible rotary embedding")
+        return rotary_embedding
+
+    def _decode_gpt_neox_paged(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
+        """Decode GPT-NeoX directly against paged blocks.
+
+        This mirrors the Hugging Face GPT-NeoX layer computation, but replaces
+        compact ``past_key_values`` attention with the reference paged kernel.
+        It is intentionally architecture-specific until other model families
+        have equivalent correctness tests.
+        """
+
+        hf_model = self.model.model
+        transformer = hf_model.gpt_neox
+        lengths = tuple(max(0, item.sequence_length - 1) for item in batch)
+        input_ids = torch.tensor(
+            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+        )
+        position_ids = torch.tensor(lengths, device=self.model.device, dtype=torch.long).unsqueeze(
+            1
+        )
+        hidden_states = transformer.emb_dropout(transformer.embed_in(input_ids))
+        current_keys = []
+        current_values = []
+        for layer_idx, layer in enumerate(transformer.layers):
+            attention = layer.attention
+            num_attention_heads = getattr(
+                attention, "num_attention_heads", hf_model.config.num_attention_heads
+            )
+            head_size = getattr(
+                attention, "head_size", hf_model.config.hidden_size // num_attention_heads
+            )
+            norm_factor = getattr(attention, "norm_factor", head_size**-0.5)
+            residual = hidden_states
+            normalized = layer.input_layernorm(hidden_states)
+            qkv = attention.query_key_value(normalized)
+            qkv_shape = qkv.size()[:-1] + (num_attention_heads, 3 * head_size)
+            qkv = qkv.view(*qkv_shape)
+            query = qkv[..., :head_size].permute(0, 2, 1, 3)
+            key = qkv[..., head_size : 2 * head_size].permute(0, 2, 1, 3)
+            value = qkv[..., 2 * head_size :].permute(0, 2, 1, 3)
+
+            query_rot = query[..., : attention.rotary_ndims]
+            query_pass = query[..., attention.rotary_ndims :]
+            key_rot = key[..., : attention.rotary_ndims]
+            key_pass = key[..., attention.rotary_ndims :]
+            rotary_embedding = self._resolve_rotary_embedding(attention, transformer)
+            rotary_parameters = inspect.signature(rotary_embedding.forward).parameters
+            if "seq_len" in rotary_parameters:
+                cos, sin = rotary_embedding(value, seq_len=max(lengths, default=0) + 1)
+            else:
+                cos, sin = rotary_embedding(value, position_ids)
+            apply_parameters = inspect.signature(apply_rotary_pos_emb).parameters
+            if "position_ids" in apply_parameters:
+                query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin, position_ids)
+            else:
+                query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin)
+            query = torch.cat((query, query_pass), dim=-1)
+            key = torch.cat((key, key_pass), dim=-1)
+
+            sequence_ids = tuple(item.request_id for item in batch)
+            key_blocks, value_blocks, _ = self.cache.gather_blocks(sequence_ids, layer_idx)
+            attention_output = paged_decode_attention(
+                query,
+                key_blocks.to(dtype=query.dtype),
+                value_blocks.to(dtype=value.dtype),
+                lengths,
+                self.cache.config.block_size,
+                scale=norm_factor,
+                current_keys=key,
+                current_values=value,
+            )
+            attention_output = (
+                attention_output.permute(0, 2, 1, 3)
+                .contiguous()
+                .view(
+                    attention_output.shape[0],
+                    attention_output.shape[2],
+                    num_attention_heads * head_size,
+                )
+            )
+            attention_output = attention.dense(attention_output)
+            attention_output = layer.post_attention_dropout(attention_output)
+            if layer.use_parallel_residual:
+                mlp_output = layer.mlp(layer.post_attention_layernorm(hidden_states))
+                mlp_output = layer.post_mlp_dropout(mlp_output)
+                hidden_states = mlp_output + attention_output + residual
+            else:
+                attention_output = attention_output + residual
+                mlp_output = layer.mlp(layer.post_attention_layernorm(attention_output))
+                mlp_output = layer.post_mlp_dropout(mlp_output)
+                hidden_states = mlp_output + attention_output
+            current_keys.append(key)
+            current_values.append(value)
+
+        hidden_states = transformer.final_layer_norm(hidden_states)
+        output_head = getattr(hf_model, "embed_out", None)
+        if output_head is None:
+            output_head = getattr(hf_model, "lm_head", None)
+        if output_head is None:
+            raise AttributeError("GPT-NeoX model has no supported output projection")
+        logits = output_head(hidden_states)
+        tokens = torch.stack(
+            [
+                (item.sampler or self.sampler).sample(logits[row : row + 1, -1, :]).reshape(())
+                for row, item in enumerate(batch)
+            ]
+        )
+        for layer_idx, (keys, values) in enumerate(zip(current_keys, current_values)):
+            for row, item in enumerate(batch):
+                self.cache.write(
+                    item.request_id,
+                    layer_idx,
+                    max(0, item.sequence_length - 1),
+                    keys[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
+                    values[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
+                )
+        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
+
+    def _pad_past(
+        self, past_by_request: List[Any]
+    ) -> Tuple[Tuple[Tuple[torch.Tensor, torch.Tensor], ...], List[int]]:
+        lengths = [past[0][0].shape[2] for past in past_by_request]
+        max_length = max(lengths)
+        layer_count = len(past_by_request[0])
+        padded_layers = []
+        for layer_idx in range(layer_count):
+            keys = []
+            values = []
+            for past in past_by_request:
+                key, value = past[layer_idx]
+                padding = max_length - key.shape[2]
+                if padding:
+                    key = torch.nn.functional.pad(key, (0, 0, 0, padding))
+                    value = torch.nn.functional.pad(value, (0, 0, 0, padding))
+                keys.append(key)
+                values.append(value)
+            padded_layers.append((torch.cat(keys, dim=0), torch.cat(values, dim=0)))
+        return tuple(padded_layers), lengths
+
+    def _prefill_group(self, batch: Tuple[ModelBatchItem, ...]) -> None:
+        """Prefill compatible chunks in one forward pass."""
+
+        if len(batch) == 1:
+            item = batch[0]
+            input_ids = torch.tensor([item.token_ids], device=self.model.device, dtype=torch.long)
+            past = self._past_batch_from_cache((item,))[0]
+            attention_length = item.sequence_length + len(item.token_ids)
+            attention_mask = torch.ones(
+                (1, attention_length), device=self.model.device, dtype=torch.long
+            )
+            outputs = self.model.model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                past_key_values=past,
+                use_cache=True,
+            )
+            self._write_new_kv(
+                item, self._as_legacy_past(outputs.past_key_values), len(item.token_ids)
+            )
+            return
+
+        past_by_request = self._past_batch_from_cache(batch)
+        if any(past is None for past in past_by_request) and not all(
+            past is None for past in past_by_request
+        ):
+            for item in batch:
+                self._prefill_group((item,))
+            return
+        past_key_values = None
+        if past_by_request[0] is not None:
+            non_null_past = cast(
+                List[Tuple[Tuple[torch.Tensor, torch.Tensor], ...]], past_by_request
+            )
+            past_key_values = tuple(
+                (
+                    torch.cat([past[layer_idx][0] for past in non_null_past], dim=0),
+                    torch.cat([past[layer_idx][1] for past in non_null_past], dim=0),
+                )
+                for layer_idx in range(self.cache.config.num_layers)
+            )
+        input_ids = torch.tensor(
+            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+        )
+        attention_length = batch[0].sequence_length + len(batch[0].token_ids)
+        attention_mask = torch.ones(
+            (len(batch), attention_length), device=self.model.device, dtype=torch.long
+        )
+        outputs = self.model.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            past_key_values=past_key_values,
+            use_cache=True,
+        )
+        legacy_past = self._as_legacy_past(outputs.past_key_values)
+        for row, item in enumerate(batch):
+            row_past = tuple(
+                (keys[row : row + 1], values[row : row + 1]) for keys, values in legacy_past
+            )
+            self._write_new_kv(item, row_past, len(item.token_ids))
+
+    @staticmethod
+    def _as_legacy_past(past_key_values: Any) -> Tuple[Tuple[torch.Tensor, torch.Tensor], ...]:
+        """Normalize legacy and modern Transformers cache containers."""
+
+        if hasattr(past_key_values, "to_legacy_cache"):
+            past_key_values = past_key_values.to_legacy_cache()
+        if isinstance(past_key_values, (tuple, list)):
+            return tuple((layer[0], layer[1]) for layer in past_key_values)
+        layers = getattr(past_key_values, "layers", None)
+        if layers is not None:
+            return tuple((layer.keys, layer.values) for layer in layers)
+        raise TypeError("Hugging Face backend requires a supported cache container")
+
+    @staticmethod
+    def _compact_past(
+        past_key_values: Any, row: int, sequence_length: int, padded_length: int
+    ) -> Tuple[Tuple[torch.Tensor, torch.Tensor], ...]:
+        compact = []
+        for keys, values in past_key_values:
+            current_key = keys[row : row + 1, :, padded_length : padded_length + 1, :]
+            current_value = values[row : row + 1, :, padded_length : padded_length + 1, :]
+            past_key = keys[row : row + 1, :, :sequence_length, :]
+            past_value = values[row : row + 1, :, :sequence_length, :]
+            compact.append(
+                (
+                    torch.cat((past_key, current_key), dim=2).contiguous(),
+                    torch.cat((past_value, current_value), dim=2).contiguous(),
+                )
+            )
+        return tuple(compact)
+
+    def release(self, request_id: str) -> None:
+        """Drop model-side past state for a terminal request."""
+
+        del request_id
+
+    def _past_batch_from_cache(
+        self, batch: Tuple[ModelBatchItem, ...]
+    ) -> List[Tuple[Tuple[torch.Tensor, torch.Tensor], ...] | None]:
+        """Reconstruct model past states from authoritative paged storage."""
+
+        lengths = tuple(item.sequence_length for item in batch)
+        if not batch or max(lengths, default=0) == 0:
+            return [None for _ in batch]
+        sequence_ids = tuple(item.request_id for item in batch)
+        layer_batches = [
+            self.cache.read_batch(sequence_ids, layer_idx, lengths)
+            for layer_idx in range(self.cache.config.num_layers)
+        ]
+        past_by_request: List[List[Tuple[torch.Tensor, torch.Tensor]]] = [[] for _ in batch]
+        for keys, values, _ in layer_batches:
+            for row, length in enumerate(lengths):
+                past_by_request[row].append(
+                    (
+                        keys[row, :length].transpose(0, 1).unsqueeze(0).contiguous(),
+                        values[row, :length].transpose(0, 1).unsqueeze(0).contiguous(),
+                    )
+                )
+        return [
+            tuple(layers) if length else None for layers, length in zip(past_by_request, lengths)
+        ]
+
+    def _write_new_kv(self, item: ModelBatchItem, past_key_values: Any, token_count: int) -> None:
+        past_key_values = HuggingFaceBackend._as_legacy_past(past_key_values)
+        for layer_idx, layer_past in enumerate(past_key_values):
+            if len(layer_past) != 2:
+                raise ValueError("Each past_key_values layer must contain key and value")
+            keys, values = layer_past
+            key_slice = keys[0, :, -token_count:, :].transpose(0, 1).contiguous()
+            value_slice = values[0, :, -token_count:, :].transpose(0, 1).contiguous()
+            self.cache.write(
+                item.request_id,
+                layer_idx,
+                item.sequence_length,
+                key_slice.to(dtype=self.cache.config.dtype),
+                value_slice.to(dtype=self.cache.config.dtype),
+            )

@@ -11,6 +11,16 @@ from nanoserve.engine import (
     PrefillDecodeScheduler,
     RequestPhase,
 )
+
+
+def test_engine_public_exports_are_backed_by_modular_components() -> None:
+    """Keep the compatibility import path while enforcing module ownership."""
+
+    assert HuggingFaceBackend.__module__ == "nanoserve.engine.backend"
+    assert PrefillDecodeScheduler.__module__ == "nanoserve.engine.scheduler"
+    assert ModelBatchItem.__module__ == "nanoserve.engine.types"
+
+
 from nanoserve.model import Model
 
 

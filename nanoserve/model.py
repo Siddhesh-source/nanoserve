@@ -61,7 +61,7 @@ class ModelLoader:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
 
             # Load model weights
-            self.model = AutoModelForCausalLM.from_pretrained(
+            loaded_model = AutoModelForCausalLM.from_pretrained(
                 self.model_name,
                 config=self.config,
                 torch_dtype=self.dtype,
@@ -69,10 +69,11 @@ class ModelLoader:
             )
 
             # Move to device and set to eval mode
-            self.model = self.model.to(self.device)
-            self.model.eval()
+            loaded_model = loaded_model.to(self.device)
+            loaded_model.eval()
+            self.model = loaded_model
 
-            return self.model, self.tokenizer, self.config
+            return loaded_model, self.tokenizer, self.config
 
         except Exception as e:
             raise ValueError(f"Failed to load model {self.model_name}: {e}") from e
