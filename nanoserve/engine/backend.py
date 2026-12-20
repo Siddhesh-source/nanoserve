@@ -36,9 +36,7 @@ class HuggingFaceBackend:
 
         groups: Dict[Tuple[int, int], List[ModelBatchItem]] = {}
         for item in batch:
-            groups.setdefault((len(item.token_ids), item.sequence_length), []).append(
-                item
-            )
+            groups.setdefault((len(item.token_ids), item.sequence_length), []).append(item)
         for group in groups.values():
             self._prefill_group(tuple(group))
 
@@ -61,9 +59,7 @@ class HuggingFaceBackend:
         attention_mask = torch.zeros(
             (len(batch), max_length + 1), device=self.model.device, dtype=torch.long
         )
-        position_ids = torch.empty(
-            (len(batch), 1), device=self.model.device, dtype=torch.long
-        )
+        position_ids = torch.empty((len(batch), 1), device=self.model.device, dtype=torch.long)
         for row, length in enumerate(lengths):
             attention_mask[row, :length] = 1
             attention_mask[row, max_length] = 1
@@ -85,13 +81,9 @@ class HuggingFaceBackend:
             ]
         )
         for row, item in enumerate(batch):
-            compact_past = self._compact_past(
-                legacy_past, row, lengths[row], max_length
-            )
+            compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
             self._write_new_kv(item, compact_past, 1)
-        return {
-            item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)
-        }
+        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
     def _supports_direct_gpt_neox(self) -> bool:
         """Return whether the wrapped model exposes the GPT-NeoX internals we use."""
@@ -112,14 +104,10 @@ class HuggingFaceBackend:
             attention._init_rope()
             rotary_embedding = getattr(attention, "rotary_emb", None)
         if rotary_embedding is None:
-            raise AttributeError(
-                "GPT-NeoX model exposes no compatible rotary embedding"
-            )
+            raise AttributeError("GPT-NeoX model exposes no compatible rotary embedding")
         return rotary_embedding
 
-    def _decode_gpt_neox_paged(
-        self, batch: Tuple[ModelBatchItem, ...]
-    ) -> Mapping[str, int]:
+    def _decode_gpt_neox_paged(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
         """Decode GPT-NeoX directly against paged blocks.
 
         This mirrors the Hugging Face GPT-NeoX layer computation, but replaces
@@ -136,9 +124,9 @@ class HuggingFaceBackend:
             device=self.model.device,
             dtype=torch.long,
         )
-        position_ids = torch.tensor(
-            lengths, device=self.model.device, dtype=torch.long
-        ).unsqueeze(1)
+        position_ids = torch.tensor(lengths, device=self.model.device, dtype=torch.long).unsqueeze(
+            1
+        )
         hidden_states = transformer.emb_dropout(transformer.embed_in(input_ids))
         current_keys = []
         current_values = []
@@ -174,18 +162,14 @@ class HuggingFaceBackend:
                 cos, sin = rotary_embedding(value, position_ids)
             apply_parameters = inspect.signature(apply_rotary_pos_emb).parameters
             if "position_ids" in apply_parameters:
-                query, key = apply_rotary_pos_emb(
-                    query_rot, key_rot, cos, sin, position_ids
-                )
+                query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin, position_ids)
             else:
                 query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin)
             query = torch.cat((query, query_pass), dim=-1)
             key = torch.cat((key, key_pass), dim=-1)
 
             sequence_ids = tuple(item.request_id for item in batch)
-            key_blocks, value_blocks, _ = self.cache.gather_blocks(
-                sequence_ids, layer_idx
-            )
+            key_blocks, value_blocks, _ = self.cache.gather_blocks(sequence_ids, layer_idx)
             attention_output = paged_decode_attention(
                 query,
                 key_blocks.to(dtype=query.dtype),
@@ -228,9 +212,7 @@ class HuggingFaceBackend:
         logits = output_head(hidden_states)
         tokens = torch.stack(
             [
-                (item.sampler or self.sampler)
-                .sample(logits[row : row + 1, -1, :])
-                .reshape(())
+                (item.sampler or self.sampler).sample(logits[row : row + 1, -1, :]).reshape(())
                 for row, item in enumerate(batch)
             ]
         )
@@ -240,18 +222,10 @@ class HuggingFaceBackend:
                     item.request_id,
                     layer_idx,
                     max(0, item.sequence_length - 1),
-                    keys[row, :, 0, :]
-                    .unsqueeze(0)
-                    .contiguous()
-                    .to(self.cache.config.dtype),
-                    values[row, :, 0, :]
-                    .unsqueeze(0)
-                    .contiguous()
-                    .to(self.cache.config.dtype),
+                    keys[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
+                    values[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
                 )
-        return {
-            item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)
-        }
+        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
     def _pad_past(
         self, past_by_request: List[Any]
@@ -279,9 +253,7 @@ class HuggingFaceBackend:
 
         if len(batch) == 1:
             item = batch[0]
-            input_ids = torch.tensor(
-                [item.token_ids], device=self.model.device, dtype=torch.long
-            )
+            input_ids = torch.tensor([item.token_ids], device=self.model.device, dtype=torch.long)
             past = self._past_batch_from_cache((item,))[0]
             attention_length = item.sequence_length + len(item.token_ids)
             attention_mask = torch.ones(
@@ -335,8 +307,7 @@ class HuggingFaceBackend:
         legacy_past = self._as_legacy_past(outputs.past_key_values)
         for row, item in enumerate(batch):
             row_past = tuple(
-                (keys[row : row + 1], values[row : row + 1])
-                for keys, values in legacy_past
+                (keys[row : row + 1], values[row : row + 1]) for keys, values in legacy_past
             )
             self._write_new_kv(item, row_past, len(item.token_ids))
 
@@ -362,9 +333,7 @@ class HuggingFaceBackend:
         compact = []
         for keys, values in past_key_values:
             current_key = keys[row : row + 1, :, padded_length : padded_length + 1, :]
-            current_value = values[
-                row : row + 1, :, padded_length : padded_length + 1, :
-            ]
+            current_value = values[row : row + 1, :, padded_length : padded_length + 1, :]
             past_key = keys[row : row + 1, :, :sequence_length, :]
             past_value = values[row : row + 1, :, :sequence_length, :]
             compact.append(
@@ -393,9 +362,7 @@ class HuggingFaceBackend:
             self.cache.read_batch(sequence_ids, layer_idx, lengths)
             for layer_idx in range(self.cache.config.num_layers)
         ]
-        past_by_request: List[List[Tuple[torch.Tensor, torch.Tensor]]] = [
-            [] for _ in batch
-        ]
+        past_by_request: List[List[Tuple[torch.Tensor, torch.Tensor]]] = [[] for _ in batch]
         for keys, values, _ in layer_batches:
             for row, length in enumerate(lengths):
                 past_by_request[row].append(
@@ -405,19 +372,14 @@ class HuggingFaceBackend:
                     )
                 )
         return [
-            tuple(layers) if length else None
-            for layers, length in zip(past_by_request, lengths)
+            tuple(layers) if length else None for layers, length in zip(past_by_request, lengths)
         ]
 
-    def _write_new_kv(
-        self, item: ModelBatchItem, past_key_values: Any, token_count: int
-    ) -> None:
+    def _write_new_kv(self, item: ModelBatchItem, past_key_values: Any, token_count: int) -> None:
         past_key_values = HuggingFaceBackend._as_legacy_past(past_key_values)
         for layer_idx, layer_past in enumerate(past_key_values):
             if len(layer_past) != 2:
-                raise ValueError(
-                    "Each past_key_values layer must contain key and value"
-                )
+                raise ValueError("Each past_key_values layer must contain key and value")
             keys, values = layer_past
             key_slice = keys[0, :, -token_count:, :].transpose(0, 1).contiguous()
             value_slice = values[0, :, -token_count:, :].transpose(0, 1).contiguous()

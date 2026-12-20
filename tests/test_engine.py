@@ -55,9 +55,7 @@ class FakeCausalLM:
         past_length = 0 if past_key_values is None else past_key_values[0][0].shape[2]
         total_length = past_length + input_ids.shape[1]
         batch_size = input_ids.shape[0]
-        key = torch.arange(total_length * 2, dtype=torch.float32).reshape(
-            1, 1, total_length, 2
-        )
+        key = torch.arange(total_length * 2, dtype=torch.float32).reshape(1, 1, total_length, 2)
         key = key.expand(batch_size, -1, -1, -1).contiguous()
         value = key + 100
         logits = torch.zeros((batch_size, input_ids.shape[1], 4), dtype=torch.float32)
@@ -235,9 +233,7 @@ def test_gpt_neox_decode_reads_paged_blocks_without_compacting() -> None:
     from nanoserve.sampling import greedy_sample
 
     model_name = "hf-internal-testing/tiny-random-GPTNeoXForCausalLM"
-    hf_model = AutoModelForCausalLM.from_pretrained(
-        model_name, torch_dtype=torch.float32
-    ).eval()
+    hf_model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float32).eval()
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     prompt = tokenizer.encode("Paged attention", return_tensors="pt")
     wrapped = Model(hf_model, tokenizer, hf_model.config, "cpu")
@@ -296,7 +292,4 @@ def test_gpt_neox_rotary_embedding_resolution_is_version_tolerant() -> None:
     class Transformer:
         rotary_emb = None
 
-    assert (
-        HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer())
-        is sentinel
-    )
+    assert HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer()) is sentinel

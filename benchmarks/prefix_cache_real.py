@@ -37,9 +37,7 @@ def _cache_for(model: Model, device: str) -> PagedKVCache:
             num_blocks=64,
             block_size=4,
             num_layers=config.num_hidden_layers,
-            num_kv_heads=getattr(
-                config, "num_key_value_heads", config.num_attention_heads
-            ),
+            num_kv_heads=getattr(config, "num_key_value_heads", config.num_attention_heads),
             head_dim=config.hidden_size // config.num_attention_heads,
             dtype=torch.float16 if device.startswith("cuda") else torch.float32,
             device=device,
@@ -52,9 +50,7 @@ def _run_request(
 ) -> Tuple[float, int]:
     """Run one request and return TTFT and prompt tokens sent to prefill."""
 
-    scheduler = PrefillDecodeScheduler(
-        cache, max_batch_size=1, prefill_budget_tokens=512
-    )
+    scheduler = PrefillDecodeScheduler(cache, max_batch_size=1, prefill_budget_tokens=512)
     scheduler.submit(prompt, 1, request_id=request_id)
     backend = HuggingFaceBackend(model, cache)
     if cache.config.device != "cpu":
@@ -75,9 +71,7 @@ def run_real_prefix_benchmark(model_name: str, device: str) -> List[Dict[str, fl
     if device.startswith("cuda") and not torch.cuda.is_available():
         raise RuntimeError("CUDA was requested but is unavailable")
     model, tokenizer = _load_model(model_name, device)
-    tokens = tokenizer.encode(
-        "Explain how a compiler turns source code into machine code. " * 8
-    )
+    tokens = tokenizer.encode("Explain how a compiler turns source code into machine code. " * 8)
     prompt = tuple(tokens[:32])
     if len(prompt) < 16:
         prompt = prompt + (tokenizer.eos_token_id,) * (16 - len(prompt))

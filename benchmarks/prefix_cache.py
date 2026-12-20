@@ -104,9 +104,7 @@ def write_outputs(results: List[Dict[str, float]], output_dir: Path) -> None:
     """Write raw prefix-cache measurements and a work-reduction chart."""
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    with (output_dir / "prefix_cache_policy.csv").open(
-        "w", newline="", encoding="utf-8"
-    ) as file:
+    with (output_dir / "prefix_cache_policy.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=list(results[0]))
         writer.writeheader()
         writer.writerows(results)

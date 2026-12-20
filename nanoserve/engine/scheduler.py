@@ -184,9 +184,7 @@ class PrefillDecodeScheduler:
             if (value := cast(Optional[float], event["queue_ms"])) is not None
         ]
         inter_token = [
-            latency
-            for event in events
-            for latency in cast(List[float], event["inter_token_ms"])
+            latency for event in events for latency in cast(List[float], event["inter_token_ms"])
         ]
         terminal = list(self._terminal.values())
         generated = sum(len(request.generated_tokens) for request in terminal)
@@ -222,15 +220,9 @@ class PrefillDecodeScheduler:
                     "request_id": request.request_id,
                     "status": request.phase.value,
                     "generated_tokens": len(request.generated_tokens),
-                    "queue_ms": self._elapsed_ms(
-                        request.enqueued_at, request.started_at
-                    ),
-                    "ttft_ms": self._elapsed_ms(
-                        request.enqueued_at, request.first_token_at
-                    ),
-                    "total_ms": self._elapsed_ms(
-                        request.enqueued_at, request.completed_at
-                    ),
+                    "queue_ms": self._elapsed_ms(request.enqueued_at, request.started_at),
+                    "ttft_ms": self._elapsed_ms(request.enqueued_at, request.first_token_at),
+                    "total_ms": self._elapsed_ms(request.enqueued_at, request.completed_at),
                     "inter_token_ms": [
                         (current - previous) * 1000
                         for previous, current in zip(timestamps, timestamps[1:])
@@ -274,9 +266,7 @@ class PrefillDecodeScheduler:
         for request in self._running.values():
             if request.phase is not RequestPhase.PREFILL or budget <= 0:
                 continue
-            chunk_size = min(
-                len(request.prompt_tokens) - request.prefill_position, budget
-            )
+            chunk_size = min(len(request.prompt_tokens) - request.prefill_position, budget)
             if chunk_size == 0:
                 request.phase = RequestPhase.DECODE
                 continue
@@ -284,9 +274,7 @@ class PrefillDecodeScheduler:
             chunks[request.request_id] = chunk_size
             self.cache.append_tokens(request.request_id, chunk_size)
             batch.append(
-                self._batch_item(
-                    request, request.prompt_tokens[start : start + chunk_size]
-                )
+                self._batch_item(request, request.prompt_tokens[start : start + chunk_size])
             )
             budget -= chunk_size
         if batch:
@@ -323,8 +311,7 @@ class PrefillDecodeScheduler:
                 ),
             )
             for request in self._running.values()
-            if request.phase is RequestPhase.DECODE
-            and self.cache.can_append(request.request_id, 1)
+            if request.phase is RequestPhase.DECODE and self.cache.can_append(request.request_id, 1)
         )
         self._last_decode_count = len(batch)
         if not batch:
@@ -375,9 +362,7 @@ class PrefillDecodeScheduler:
         if release is not None:
             release(request_id)
 
-    def _batch_item(
-        self, request: _Request, token_ids: Tuple[int, ...]
-    ) -> ModelBatchItem:
+    def _batch_item(self, request: _Request, token_ids: Tuple[int, ...]) -> ModelBatchItem:
         return ModelBatchItem(
             request_id=request.request_id,
             token_ids=tuple(token_ids),

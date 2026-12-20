@@ -114,11 +114,7 @@ class PagedKVCache:
         """Return the number of physical blocks held by prefix entries."""
 
         return len(
-            {
-                block
-                for entry in self._prefix_entries.values()
-                for block in entry.block_table
-            }
+            {block for entry in self._prefix_entries.values() for block in entry.block_table}
         )
 
     def allocate_sequence(
@@ -145,9 +141,7 @@ class PagedKVCache:
         for block in shared_blocks:
             self._block_refcounts[block] += 1
         blocks = shared_blocks + new_blocks
-        self._sequences[sequence_id] = _SequenceState(
-            list(blocks), matched_tokens, capacity
-        )
+        self._sequences[sequence_id] = _SequenceState(list(blocks), matched_tokens, capacity)
         return blocks
 
     def match_prefix(self, tokens: Tuple[int, ...]) -> int:
@@ -248,9 +242,7 @@ class PagedKVCache:
             raise ValueError("keys and values must have identical shapes")
         expected_tail = (self.config.num_kv_heads, self.config.head_dim)
         if keys.ndim != 3 or tuple(keys.shape[1:]) != expected_tail:
-            raise ValueError(
-                "KV tensors must have shape (tokens, num_kv_heads, head_dim)"
-            )
+            raise ValueError("KV tensors must have shape (tokens, num_kv_heads, head_dim)")
         end_position = start_position + keys.shape[0]
         if end_position > state.num_tokens:
             raise ValueError("write range exceeds the sequence token count")
@@ -304,18 +296,12 @@ class PagedKVCache:
 
         self._validate_layer(layer_idx)
         states = [self._get_state(sequence_id) for sequence_id in sequence_ids]
-        lengths = (
-            tuple(state.num_tokens for state in states)
-            if num_tokens is None
-            else num_tokens
-        )
+        lengths = tuple(state.num_tokens for state in states) if num_tokens is None else num_tokens
         if len(lengths) != len(states) or any(
             not isinstance(length, int) or length < 0 or length > state.num_tokens
             for length, state in zip(lengths, states)
         ):
-            raise ValueError(
-                "num_tokens must match sequence_ids and fit materialized lengths"
-            )
+            raise ValueError("num_tokens must match sequence_ids and fit materialized lengths")
         max_length = max(lengths, default=0)
         shape = (
             len(states),
@@ -471,10 +457,5 @@ class PagedKVCache:
         self._blocks_needed(reserved_tokens)
 
     def _validate_layer(self, layer_idx: int) -> None:
-        if (
-            not isinstance(layer_idx, int)
-            or not 0 <= layer_idx < self.config.num_layers
-        ):
-            raise IndexError(
-                f"layer_idx must be between 0 and {self.config.num_layers - 1}"
-            )
+        if not isinstance(layer_idx, int) or not 0 <= layer_idx < self.config.num_layers:
+            raise IndexError(f"layer_idx must be between 0 and {self.config.num_layers - 1}")

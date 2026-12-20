@@ -157,12 +157,8 @@ def test_prefix_cache_copy_on_write_isolates_shared_sequences(
         cache.write("seed", 0, position, keys, values)
     cache.register_prefix("seed", prefix)
     cache.release_sequence("seed")
-    cache.allocate_sequence(
-        "first", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix
-    )
-    cache.allocate_sequence(
-        "second", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix
-    )
+    cache.allocate_sequence("first", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix)
+    cache.allocate_sequence("second", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix)
 
     keys = torch.ones((1, 2, 3), dtype=torch.float32)
     values = keys + 10
@@ -183,9 +179,7 @@ def test_clearing_prefix_index_does_not_break_live_sequence(
     cache.allocate_sequence("seed", num_tokens=4)
     cache.register_prefix("seed", prefix)
     cache.release_sequence("seed")
-    cache.allocate_sequence(
-        "request", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix
-    )
+    cache.allocate_sequence("request", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix)
 
     cache.clear_prefix_cache()
 
