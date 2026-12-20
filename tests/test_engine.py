@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from nanoserve.cache import KVCacheConfig, PagedKVCache
 from nanoserve.engine import (
+    EngineStepResult,
     HuggingFaceBackend,
     ModelBatchItem,
     PrefillDecodeScheduler,
@@ -122,6 +123,31 @@ def test_prefill_is_chunked_before_decode() -> None:
     assert third.decoded_tokens == 1
     assert backend.prefill_batches[0][0].token_ids == (1, 2, 3)
     assert scheduler.get_request(request_id)["phase"] == RequestPhase.COMPLETED.value
+
+
+def test_fair_prefill_prevents_short_request_starvation() -> None:
+    """Fair chunking lets a short prompt decode while a long prompt continues."""
+
+    def run(policy: str) -> tuple[EngineStepResult, FakeBackend]:
+        scheduler = PrefillDecodeScheduler(
+            PagedKVCache(KVCacheConfig(32, 4, 1, 1, 2)),
+            max_batch_size=2,
+            prefill_budget_tokens=4,
+            prefill_policy=policy,
+            prefill_chunk_size=2,
+        )
+        scheduler.submit(tuple(range(8)), 2, request_id="long")
+        scheduler.submit((9, 10), 1, request_id="short")
+        backend = FakeBackend()
+        return scheduler.step(backend), backend
+
+    fair_result, fair_backend = run("fair")
+    insertion_result, insertion_backend = run("insertion")
+
+    assert fair_result.completed == ("short",)
+    assert [item.request_id for item in fair_backend.prefill_batches[0]] == ["long", "short"]
+    assert insertion_result.completed == ()
+    assert [item.request_id for item in insertion_backend.prefill_batches[0]] == ["long"]
 
 
 def test_scheduler_skips_cached_prompt_prefix() -> None:
