@@ -7,11 +7,14 @@ This module handles:
 - Token generation (greedy and sampling)
 """
 
-from typing import Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 import torch
 import torch.nn as nn
 from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
 from .sampling import Sampler
+
+if TYPE_CHECKING:
+    from .speculative import SpeculativeStats
 
 
 class ModelLoader:
@@ -217,6 +220,34 @@ class Model:
         if isinstance(token_ids, torch.Tensor):
             token_ids = token_ids.cpu().tolist()
         return self.tokenizer.decode(token_ids, skip_special_tokens=True)
+
+    @torch.no_grad()
+    def generate_speculative(
+        self,
+        draft_model: "Model",
+        input_ids: torch.Tensor,
+        max_new_tokens: int,
+        draft_tokens: int = 4,
+        eos_token_id: Optional[int] = None,
+    ) -> tuple[torch.Tensor, "SpeculativeStats"]:
+        """Generate exact greedy output using ``draft_model`` proposals.
+
+        This is an explicit opt-in path. The target model remains ``self`` and
+        therefore defines the output semantics.
+        """
+
+        from .speculative import speculative_generate
+
+        if draft_model.device != self.device:
+            raise ValueError("target and draft models must use the same device")
+        return speculative_generate(
+            self,
+            draft_model,
+            input_ids.to(self.device),
+            max_new_tokens,
+            draft_tokens=draft_tokens,
+            eos_token_id=eos_token_id,
+        )
 
 
 def load_model(

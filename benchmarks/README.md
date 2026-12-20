@@ -141,6 +141,9 @@ python benchmarks/compare_vllm.py
 - Acceptance rate by draft model
 - Speed-up factor
 - Quality verification
+- Requires target and draft models with identical tokenizers and vocabulary.
+- Greedy exactness is validated against target-only generation; sampling is a
+  separate phase because it needs probability acceptance/rejection.
 
 ### 7. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
