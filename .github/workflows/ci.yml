@@ -7,6 +7,17 @@ on:
     branches: [ main, master, develop ]
 
 jobs:
+  learning-gates:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Verify post-implementation learning gates
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+      run: python scripts/verify_learning_gates.py --base "$BASE_SHA"
+
   test:
     runs-on: ubuntu-latest
     strategy:

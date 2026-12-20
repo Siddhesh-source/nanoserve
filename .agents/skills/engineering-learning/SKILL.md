@@ -60,7 +60,8 @@ external blocker has a reproducible diagnosis, owner, and next experiment.
 Before CI or a pull request, run Black, flake8, mypy where dependencies are
 available, focused tests, the full test suite, and the relevant local GPU smoke
 test on the RTX 3050 when the model fits. Record environment limitations.
-Verify GitHub Markdown descriptions before continuing.
+Run `python scripts/verify_learning_gates.py --base <base-commit>`; CI runs the
+same verifier. Verify GitHub Markdown descriptions before continuing.
 
 ## Teaching framework
 
