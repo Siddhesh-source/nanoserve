@@ -185,6 +185,27 @@ def test_prefix_cache_eviction_does_not_invalidate_shared_live_sequence() -> Non
     assert cache.free_blocks == cache.config.num_blocks
 
 
+def test_prefix_cache_eviction_preserves_frequently_hit_prefix() -> None:
+    """Eviction prefers low-reuse entries over a frequently hit prefix."""
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    hot = (1, 2, 3, 4)
+    cold = (5, 6, 7, 8, 9, 10, 11, 12)
+    cache.allocate_sequence("hot", num_tokens=4)
+    cache.register_prefix("hot", hot)
+    cache.release_sequence("hot")
+    cache.allocate_sequence("cold", num_tokens=8)
+    cache.register_prefix("cold", cold)
+    cache.release_sequence("cold")
+    for _ in range(3):
+        assert cache.match_prefix(hot) == 4
+
+    cache.allocate_sequence("pressure", reserved_tokens=12)
+
+    assert cache.match_prefix(hot) == 4
+    cache.release_sequence("pressure")
+
+
 def test_prefix_cache_copy_on_write_isolates_shared_sequences(
     cache: PagedKVCache,
 ) -> None:

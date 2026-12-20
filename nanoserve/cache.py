@@ -40,6 +40,7 @@ class _PrefixEntry:
     tokens: Tuple[int, ...]
     block_table: Tuple[int, ...]
     last_access: int = 0
+    hits: int = 0
 
 
 class PagedKVCache:
@@ -193,7 +194,7 @@ class PagedKVCache:
         """Return the longest complete-block cached prefix length."""
 
         self._prefix_lookups += 1
-        matched_tokens, _ = self._longest_prefix(tokens)
+        matched_tokens, _ = self._longest_prefix(tokens, hit=True)
         if matched_tokens:
             self._prefix_hits += 1
             self._prefix_hit_tokens += matched_tokens
@@ -473,19 +474,23 @@ class PagedKVCache:
         state.block_table[block_index] = replacement
         return replacement
 
-    def _longest_prefix(self, tokens: Tuple[int, ...]) -> Tuple[int, Tuple[int, ...]]:
+    def _longest_prefix(
+        self, tokens: Tuple[int, ...], hit: bool = False
+    ) -> Tuple[int, Tuple[int, ...]]:
         complete_tokens = len(tokens) - len(tokens) % self.config.block_size
         for end in range(complete_tokens, 0, -self.config.block_size):
             prefix = tuple(tokens[:end])
             entry = self._prefix_entries.get(prefix)
             if entry is not None:
-                self._touch_prefix(entry)
+                self._touch_prefix(entry, hit=hit)
                 return end, entry.block_table
         return 0, ()
 
-    def _touch_prefix(self, entry: _PrefixEntry) -> None:
+    def _touch_prefix(self, entry: _PrefixEntry, hit: bool = False) -> None:
         self._prefix_clock += 1
         entry.last_access = self._prefix_clock
+        if hit:
+            entry.hits += 1
 
     def _evict_prefix_entries(
         self, required_blocks: int, protected_prefix: Tuple[int, ...]
@@ -494,7 +499,7 @@ class PagedKVCache:
 
         candidates = sorted(
             (entry for entry in self._prefix_entries.values() if entry.tokens != protected_prefix),
-            key=lambda entry: entry.last_access,
+            key=lambda entry: (entry.hits * len(entry.tokens), entry.last_access),
         )
         for entry in candidates:
             if len(self._free_blocks) >= required_blocks:
