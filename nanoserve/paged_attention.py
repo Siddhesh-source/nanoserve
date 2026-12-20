@@ -15,6 +15,7 @@ def paged_decode_attention(
     scale: Optional[float] = None,
     current_keys: Optional[torch.Tensor] = None,
     current_values: Optional[torch.Tensor] = None,
+    use_sdpa: bool = False,
 ) -> torch.Tensor:
     """Compute one decode attention step directly from paged KV blocks.
 
@@ -73,6 +74,40 @@ def paged_decode_attention(
     outputs = []
     resolved_scale = query.shape[-1] ** -0.5 if scale is None else scale
     groups = query_heads // kv_heads
+    if use_sdpa:
+        max_length = max(sequence_lengths, default=0) + (1 if current_keys is not None else 0)
+        keys = torch.zeros(
+            (query.shape[0], max_length, kv_heads, query.shape[-1]),
+            dtype=key_blocks.dtype,
+            device=key_blocks.device,
+        )
+        values = torch.zeros_like(keys)
+        valid = torch.zeros((query.shape[0], max_length), dtype=torch.bool, device=query.device)
+        for row, length in enumerate(sequence_lengths):
+            block_count = (length + block_size - 1) // block_size
+            if length:
+                keys[row, :length] = key_blocks[row, :block_count].reshape(
+                    -1, kv_heads, query.shape[-1]
+                )[:length]
+                values[row, :length] = value_blocks[row, :block_count].reshape(
+                    -1, kv_heads, query.shape[-1]
+                )[:length]
+                valid[row, :length] = True
+            if current_keys is not None:
+                assert current_values is not None
+                keys[row, length] = current_keys[row, :, 0, :]
+                values[row, length] = current_values[row, :, 0, :]
+                valid[row, length] = True
+        keys = keys.transpose(1, 2).repeat_interleave(groups, dim=1)
+        values = values.transpose(1, 2).repeat_interleave(groups, dim=1)
+        return F.scaled_dot_product_attention(
+            query,
+            keys,
+            values,
+            attn_mask=valid[:, None, None, :],
+            dropout_p=0.0,
+            scale=resolved_scale,
+        )
     for row, length in enumerate(sequence_lengths):
         if length == 0 and current_keys is None:
             outputs.append(torch.zeros_like(query[row]))

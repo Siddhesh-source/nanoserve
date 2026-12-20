@@ -4,6 +4,9 @@ import inspect
 from typing import Any, Dict, List, Mapping, Optional, Tuple, cast
 
 import torch
+from transformers.models.llama.modeling_llama import (
+    apply_rotary_pos_emb as apply_llama_rotary_pos_emb,
+)
 from transformers.models.gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 
 from ..cache import PagedKVCache
@@ -25,10 +28,14 @@ class HuggingFaceBackend:
         model: Any,
         cache: PagedKVCache,
         sampler: Optional[Sampler] = None,
+        use_direct_attention: bool = True,
+        use_direct_llama: bool = False,
     ) -> None:
         self.model = model
         self.cache = cache
         self.sampler = sampler or Sampler(strategy="greedy")
+        self.use_direct_attention = use_direct_attention
+        self.use_direct_llama = use_direct_llama
         self._fresh_prefill_requests: set[str] = set()
 
     @torch.no_grad()
@@ -48,8 +55,12 @@ class HuggingFaceBackend:
 
         if not batch:
             return {}
-        if self._supports_direct_gpt_neox():
+        if self.use_direct_attention and self._supports_direct_gpt_neox():
             direct_tokens = self._decode_gpt_neox_paged(batch)
+            self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
+            return direct_tokens
+        if self.use_direct_attention and self.use_direct_llama and self._supports_direct_llama():
+            direct_tokens = self._decode_llama_paged(batch)
             self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
             return direct_tokens
         first_decode = self._fresh_prefill_requests.intersection(item.request_id for item in batch)
@@ -105,6 +116,16 @@ class HuggingFaceBackend:
         model = getattr(self.model, "model", None)
         return hasattr(model, "gpt_neox") and (
             hasattr(model, "embed_out") or hasattr(model, "lm_head")
+        )
+
+    def _supports_direct_llama(self) -> bool:
+        """Return whether the wrapped model exposes the Llama internals we use."""
+
+        model = getattr(self.model, "model", None)
+        return (
+            hasattr(model, "layers")
+            and hasattr(model, "embed_tokens")
+            and hasattr(self.model.model, "lm_head")
         )
 
     @staticmethod
@@ -238,6 +259,85 @@ class HuggingFaceBackend:
                     max(0, item.sequence_length - 1),
                     keys[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
                     values[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
+                )
+        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
+
+    def _decode_llama_paged(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
+        """Decode Llama requests directly against block-addressed KV storage."""
+
+        hf_model = self.model.model
+        transformer = hf_model.model
+        lengths = tuple(max(0, item.sequence_length - 1) for item in batch)
+        input_ids = torch.tensor(
+            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+        )
+        position_ids = torch.tensor(lengths, device=self.model.device, dtype=torch.long).unsqueeze(
+            1
+        )
+        hidden_states = transformer.embed_tokens(input_ids)
+        current_keys = []
+        current_values = []
+        for layer_idx, layer in enumerate(transformer.layers):
+            attention = layer.self_attn
+            residual = hidden_states
+            normalized = layer.input_layernorm(hidden_states)
+            query = attention.q_proj(normalized)
+            key = attention.k_proj(normalized)
+            value = attention.v_proj(normalized)
+            query = query.view(len(batch), 1, attention.num_heads, attention.head_dim).transpose(
+                1, 2
+            )
+            key = key.view(
+                len(batch), 1, attention.num_key_value_heads, attention.head_dim
+            ).transpose(1, 2)
+            value = value.view(
+                len(batch), 1, attention.num_key_value_heads, attention.head_dim
+            ).transpose(1, 2)
+            cos, sin = attention.rotary_emb(value, position_ids)
+            query, key = apply_llama_rotary_pos_emb(query, key, cos, sin)
+            sequence_ids = tuple(item.request_id for item in batch)
+            key_blocks, value_blocks, _ = self.cache.gather_blocks(sequence_ids, layer_idx)
+            attention_output = paged_decode_attention(
+                query,
+                key_blocks.to(dtype=query.dtype),
+                value_blocks.to(dtype=value.dtype),
+                lengths,
+                self.cache.config.block_size,
+                scale=attention.head_dim**-0.5,
+                current_keys=key,
+                current_values=value,
+                use_sdpa=True,
+            )
+            attention_output = (
+                attention_output.transpose(1, 2)
+                .contiguous()
+                .view(len(batch), 1, attention.num_heads * attention.head_dim)
+            )
+            attention_output = attention.o_proj(attention_output)
+            hidden_states = residual + attention_output
+            residual = hidden_states
+            hidden_states = layer.post_attention_layernorm(hidden_states)
+            hidden_states = layer.mlp(hidden_states)
+            hidden_states = residual + hidden_states
+            current_keys.append(key)
+            current_values.append(value)
+
+        hidden_states = transformer.norm(hidden_states)
+        logits = hf_model.lm_head(hidden_states)
+        tokens = torch.stack(
+            [
+                (item.sampler or self.sampler).sample(logits[row : row + 1, -1, :]).reshape(())
+                for row, item in enumerate(batch)
+            ]
+        )
+        for layer_idx, (keys, values) in enumerate(zip(current_keys, current_values)):
+            for row, item in enumerate(batch):
+                self.cache.write(
+                    item.request_id,
+                    layer_idx,
+                    max(0, item.sequence_length - 1),
+                    keys[row].permute(1, 0, 2).contiguous().to(self.cache.config.dtype),
+                    values[row].permute(1, 0, 2).contiguous().to(self.cache.config.dtype),
                 )
         return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
