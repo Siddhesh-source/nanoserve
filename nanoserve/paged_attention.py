@@ -75,32 +75,31 @@ def paged_decode_attention(
     resolved_scale = query.shape[-1] ** -0.5 if scale is None else scale
     groups = query_heads // kv_heads
     if use_sdpa:
-        max_length = max(sequence_lengths, default=0) + (1 if current_keys is not None else 0)
-        keys = torch.zeros(
-            (query.shape[0], max_length, kv_heads, query.shape[-1]),
-            dtype=key_blocks.dtype,
-            device=key_blocks.device,
-        )
-        values = torch.zeros_like(keys)
-        valid = torch.zeros((query.shape[0], max_length), dtype=torch.bool, device=query.device)
-        for row, length in enumerate(sequence_lengths):
-            block_count = (length + block_size - 1) // block_size
-            if length:
-                keys[row, :length] = key_blocks[row, :block_count].reshape(
-                    -1, kv_heads, query.shape[-1]
-                )[:length]
-                values[row, :length] = value_blocks[row, :block_count].reshape(
-                    -1, kv_heads, query.shape[-1]
-                )[:length]
-                valid[row, :length] = True
-            if current_keys is not None:
-                assert current_values is not None
-                keys[row, length] = current_keys[row, :, 0, :]
-                values[row, length] = current_values[row, :, 0, :]
-                valid[row, length] = True
+        # The physical blocks for each row are already contiguous in the
+        # caller's block table. Flattening that view once avoids the previous
+        # per-row Python copies and leaves only the final partial block under
+        # the validity mask.
+        keys = key_blocks.reshape(query.shape[0], -1, kv_heads, query.shape[-1])
+        values = value_blocks.reshape(query.shape[0], -1, kv_heads, query.shape[-1])
+        lengths = torch.as_tensor(sequence_lengths, device=query.device, dtype=torch.long)
+        if current_keys is not None:
+            assert current_values is not None
+            # Current K/V belongs immediately after each row's logical
+            # history. A scatter keeps that position correct even when rows
+            # have different lengths, without returning to a Python loop.
+            current_position = lengths
+            keys = torch.cat((keys, torch.zeros_like(keys[:, :1])), dim=1)
+            values = torch.cat((values, torch.zeros_like(values[:, :1])), dim=1)
+            current_index = current_position[:, None, None, None].expand(
+                -1, 1, kv_heads, query.shape[-1]
+            )
+            keys = keys.scatter(1, current_index, current_keys.transpose(1, 2))
+            values = values.scatter(1, current_index, current_values.transpose(1, 2))
+            lengths = current_position + 1
+        valid = torch.arange(keys.shape[1], device=query.device).unsqueeze(0) < lengths.unsqueeze(1)
         keys = keys.transpose(1, 2).repeat_interleave(groups, dim=1)
         values = values.transpose(1, 2).repeat_interleave(groups, dim=1)
-        return F.scaled_dot_product_attention(
+        output = F.scaled_dot_product_attention(
             query,
             keys,
             values,
@@ -108,6 +107,7 @@ def paged_decode_attention(
             dropout_p=0.0,
             scale=resolved_scale,
         )
+        return output.masked_fill((lengths == 0)[:, None, None, None], 0.0)
     for row, length in enumerate(sequence_lengths):
         if length == 0 and current_keys is None:
             outputs.append(torch.zeros_like(query[row]))
