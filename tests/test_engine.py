@@ -190,6 +190,34 @@ def test_speculative_commit_failure_releases_request_cache() -> None:
     assert scheduler.get_request(request_id)["phase"] == RequestPhase.FAILED.value
 
 
+def test_hugging_face_commit_writes_verified_kv_without_second_prefill() -> None:
+    """Direct speculative commit writes target KV without another model pass."""
+
+    class NoPrefillBackend(HuggingFaceBackend):
+        def _prefill_group(self, batch):
+            raise AssertionError("speculative commit must not re-run prefill")
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    cache.allocate_sequence("request", num_tokens=1, reserved_tokens=3)
+    cache.append_tokens("request", 2)
+    item = ModelBatchItem(
+        request_id="request",
+        token_ids=(7, 8),
+        block_table=cache.get_block_table("request"),
+        sequence_length=1,
+    )
+    keys = torch.tensor([[[[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]]])
+    values = keys + 10
+    backend = NoPrefillBackend(object(), cache)
+    backend._pending_speculative["request"] = (item, (7, 8), ((keys, values),))
+
+    backend.commit_speculative(item, (7, 8))
+
+    stored_keys, stored_values = cache.read("request", 0)
+    assert torch.equal(stored_keys[1:], keys[0, :, 1:, :].transpose(0, 1))
+    assert torch.equal(stored_values[1:], values[0, :, 1:, :].transpose(0, 1))
+
+
 def test_speculative_decode_truncates_tokens_after_eos() -> None:
     """Tokens after EOS are never committed from a speculative window."""
 

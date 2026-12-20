@@ -40,6 +40,9 @@ class SpeculativeStats:
         return self.accepted_tokens / self.draft_tokens
 
 
+LegacyPast = Tuple[Tuple[torch.Tensor, torch.Tensor], ...]
+
+
 def speculative_generate(
     target: GreedyModel,
     draft: GreedyModel,
@@ -89,6 +92,48 @@ def speculative_generate(
         draft_tokens,
         eos_token_id,
         sampler,
+    )
+
+
+def speculative_generate_with_cache(
+    target: GreedyModel,
+    draft: GreedyModel,
+    input_ids: torch.Tensor,
+    max_new_tokens: int,
+    draft_tokens: int = 4,
+    eos_token_id: Optional[int] = None,
+    sampler: Optional[Sampler] = None,
+) -> Tuple[torch.Tensor, SpeculativeStats, LegacyPast]:
+    """Generate exact output and return the target cache for the final output.
+
+    This serving-engine variant exposes the target cache produced during
+    verification so a scheduler can commit it directly to paged storage. It
+    requires Hugging Face-style cached models because uncached models have no
+    cache state that can be committed.
+    """
+
+    _validate_inputs(input_ids, max_new_tokens, draft_tokens, sampler)
+    if max_new_tokens == 0:
+        raise ValueError("cached speculative generation requires new tokens")
+    if not (_supports_kv_cache(target) and _supports_kv_cache(draft)):
+        raise TypeError("cached speculative generation requires KV-capable models")
+    if sampler is not None and sampler.strategy != "greedy":
+        return _speculative_generate_sampled_cached_state(
+            target,
+            draft,
+            input_ids,
+            max_new_tokens,
+            draft_tokens,
+            eos_token_id,
+            sampler,
+        )
+    return _speculative_generate_cached_state(
+        target,
+        draft,
+        input_ids,
+        max_new_tokens,
+        draft_tokens,
+        eos_token_id,
     )
 
 
@@ -195,11 +240,27 @@ def _speculative_generate_cached(
     draft_tokens: int,
     eos_token_id: Optional[int],
 ) -> Tuple[torch.Tensor, SpeculativeStats]:
+    """Run cached greedy speculation while hiding the target cache state."""
+
+    generated, stats, _ = _speculative_generate_cached_state(
+        target, draft, input_ids, max_new_tokens, draft_tokens, eos_token_id
+    )
+    return generated, stats
+
+
+def _speculative_generate_cached_state(
+    target: GreedyModel,
+    draft: GreedyModel,
+    input_ids: torch.Tensor,
+    max_new_tokens: int,
+    draft_tokens: int,
+    eos_token_id: Optional[int],
+) -> Tuple[torch.Tensor, SpeculativeStats, LegacyPast]:
     """Run speculative decoding while retaining and rolling back KV caches."""
 
     generated = input_ids.clone()
     if max_new_tokens == 0:
-        return generated, SpeculativeStats(0, 0, 0, 0, 0)
+        return generated, SpeculativeStats(0, 0, 0, 0, 0), ()
 
     target_logits, target_past = _cached_forward(target, generated, None)
     draft_logits, draft_past = _cached_forward(draft, generated, None)
@@ -264,12 +325,16 @@ def _speculative_generate_cached(
         if eos_token_id is not None and int(generated[0, -1]) == eos_token_id:
             break
 
-    return generated, SpeculativeStats(
-        draft_tokens=draft_count,
-        accepted_tokens=accepted_count,
-        target_forwards=target_forwards,
-        draft_forwards=draft_forwards,
-        fallback_tokens=fallback_count,
+    return (
+        generated,
+        SpeculativeStats(
+            draft_tokens=draft_count,
+            accepted_tokens=accepted_count,
+            target_forwards=target_forwards,
+            draft_forwards=draft_forwards,
+            fallback_tokens=fallback_count,
+        ),
+        target_past,
     )
 
 
@@ -282,11 +347,28 @@ def _speculative_generate_sampled_cached(
     eos_token_id: Optional[int],
     sampler: Sampler,
 ) -> Tuple[torch.Tensor, SpeculativeStats]:
+    """Run cached sampling while hiding the target cache state."""
+
+    generated, stats, _ = _speculative_generate_sampled_cached_state(
+        target, draft, input_ids, max_new_tokens, draft_tokens, eos_token_id, sampler
+    )
+    return generated, stats
+
+
+def _speculative_generate_sampled_cached_state(
+    target: GreedyModel,
+    draft: GreedyModel,
+    input_ids: torch.Tensor,
+    max_new_tokens: int,
+    draft_tokens: int,
+    eos_token_id: Optional[int],
+    sampler: Sampler,
+) -> Tuple[torch.Tensor, SpeculativeStats, LegacyPast]:
     """Exact probability-ratio speculative sampling with KV rollback."""
 
     generated = input_ids.clone()
     if max_new_tokens == 0:
-        return generated, SpeculativeStats(0, 0, 0, 0, 0)
+        return generated, SpeculativeStats(0, 0, 0, 0, 0), ()
     target_logits, target_past = _cached_forward(target, generated, None)
     draft_logits, draft_past = _cached_forward(draft, generated, None)
     target_forwards = draft_forwards = 1
@@ -365,8 +447,12 @@ def _speculative_generate_sampled_cached(
         if eos_token_id is not None and int(generated[0, -1]) == eos_token_id:
             break
 
-    return generated, SpeculativeStats(
-        draft_count, accepted_count, target_forwards, draft_forwards, fallback_count
+    return (
+        generated,
+        SpeculativeStats(
+            draft_count, accepted_count, target_forwards, draft_forwards, fallback_count
+        ),
+        target_past,
     )
 
 
