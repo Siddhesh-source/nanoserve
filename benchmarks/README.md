@@ -164,6 +164,15 @@ python benchmarks/compare_vllm.py
   Linux Triton dependency.
 - This is a tensor microbenchmark, not end-to-end model serving throughput.
 
+### 10. Fair Chunked Prefill (`chunked_prefill.py`)
+- Compares insertion-order and fair round-robin chunk allocation on a mixed
+  long-prompt/short-prompt workload.
+- Reports p95 TTFT, p95 inter-token latency, prefill wait steps, and scheduler
+  chunk counts.
+- This isolates scheduler policy; it is not a GPU throughput benchmark.
+- Use `python -m benchmarks.chunked_prefill_real --device cuda` for the
+  synchronized Hugging Face CUDA integration comparison.
+
 ### 8. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
 - Same model, batch size, sequence length

@@ -27,6 +27,7 @@ class _Request:
     first_token_at: Optional[float] = None
     completed_at: Optional[float] = None
     token_timestamps: List[float] = field(default_factory=list)
+    prefill_wait_steps: int = 0
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,8 @@ class PrefillDecodeScheduler:
         max_batch_size: int,
         prefill_budget_tokens: int = 512,
         speculative_tokens: int = 0,
+        prefill_policy: str = "insertion",
+        prefill_chunk_size: int = 32,
     ) -> None:
         if max_batch_size <= 0:
             raise ValueError("max_batch_size must be positive")
@@ -56,10 +59,16 @@ class PrefillDecodeScheduler:
             raise ValueError("prefill_budget_tokens must be positive")
         if speculative_tokens < 0:
             raise ValueError("speculative_tokens must be non-negative")
+        if prefill_policy not in {"fair", "insertion"}:
+            raise ValueError("prefill_policy must be 'fair' or 'insertion'")
+        if prefill_chunk_size <= 0:
+            raise ValueError("prefill_chunk_size must be positive")
         self.cache = cache
         self.max_batch_size = max_batch_size
         self.prefill_budget_tokens = prefill_budget_tokens
         self.speculative_tokens = speculative_tokens
+        self.prefill_policy = prefill_policy
+        self.prefill_chunk_size = prefill_chunk_size
         self._waiting: List[_Request] = []
         self._running: Dict[str, _Request] = {}
         self._terminal: Dict[str, _Request] = {}
@@ -72,6 +81,8 @@ class PrefillDecodeScheduler:
         self._speculative_accepted = 0
         self._speculative_fallback = 0
         self._speculative_rollbacks = 0
+        self._prefill_cursor: Optional[str] = None
+        self._prefill_chunks = 0
 
     def submit(
         self,
@@ -230,6 +241,10 @@ class PrefillDecodeScheduler:
                 if self._speculative_proposed
                 else 0.0
             ),
+            "prefill_chunks": float(self._prefill_chunks),
+            "p95_prefill_wait_steps": self._percentile(
+                [float(request.prefill_wait_steps) for request in terminal], 0.95
+            ),
         }
 
     def event_records(self) -> List[Dict[str, object]]:
@@ -246,6 +261,7 @@ class PrefillDecodeScheduler:
                     "queue_ms": self._elapsed_ms(request.enqueued_at, request.started_at),
                     "ttft_ms": self._elapsed_ms(request.enqueued_at, request.first_token_at),
                     "total_ms": self._elapsed_ms(request.enqueued_at, request.completed_at),
+                    "prefill_wait_steps": request.prefill_wait_steps,
                     "inter_token_ms": [
                         (current - previous) * 1000
                         for previous, current in zip(timestamps, timestamps[1:])
@@ -286,20 +302,65 @@ class PrefillDecodeScheduler:
         budget = self.prefill_budget_tokens
         batch: List[ModelBatchItem] = []
         chunks: Dict[str, int] = {}
-        for request in self._running.values():
-            if request.phase is not RequestPhase.PREFILL or budget <= 0:
-                continue
-            chunk_size = min(len(request.prompt_tokens) - request.prefill_position, budget)
+        candidates = [
+            request for request in self._running.values() if request.phase is RequestPhase.PREFILL
+        ]
+        if self.prefill_policy == "insertion":
+            ordered = candidates
+            for request in ordered:
+                if budget <= 0:
+                    break
+                chunk_size = min(len(request.prompt_tokens) - request.prefill_position, budget)
+                if chunk_size == 0:
+                    request.phase = RequestPhase.DECODE
+                    continue
+                chunks[request.request_id] = chunk_size
+                self.cache.append_tokens(request.request_id, chunk_size)
+                budget -= chunk_size
+                self._prefill_chunks += 1
+        else:
+            ordered = self._rotate_prefill_candidates(candidates)
+            allocated: Dict[str, int] = {}
+            last_request_id: Optional[str] = None
+            while budget > 0 and ordered:
+                made_progress = False
+                for request in ordered:
+                    remaining = (
+                        len(request.prompt_tokens)
+                        - request.prefill_position
+                        - allocated.get(request.request_id, 0)
+                    )
+                    if remaining <= 0 or budget <= 0:
+                        continue
+                    chunk_size = min(self.prefill_chunk_size, remaining, budget)
+                    allocated[request.request_id] = (
+                        allocated.get(request.request_id, 0) + chunk_size
+                    )
+                    self.cache.append_tokens(request.request_id, chunk_size)
+                    budget -= chunk_size
+                    self._prefill_chunks += 1
+                    last_request_id = request.request_id
+                    made_progress = True
+                if not made_progress:
+                    break
+            chunks.update(allocated)
+            if last_request_id is not None:
+                candidate_ids = [request.request_id for request in candidates]
+                next_index = (candidate_ids.index(last_request_id) + 1) % len(candidate_ids)
+                self._prefill_cursor = candidate_ids[next_index]
+
+        selected_ids = set(chunks)
+        for request in candidates:
+            if request.request_id not in selected_ids:
+                request.prefill_wait_steps += 1
+        for request in candidates:
+            chunk_size = chunks.get(request.request_id, 0)
             if chunk_size == 0:
-                request.phase = RequestPhase.DECODE
                 continue
             start = request.prefill_position
-            chunks[request.request_id] = chunk_size
-            self.cache.append_tokens(request.request_id, chunk_size)
             batch.append(
                 self._batch_item(request, request.prompt_tokens[start : start + chunk_size])
             )
-            budget -= chunk_size
         if batch:
             try:
                 backend.prefill(tuple(batch))
@@ -319,6 +380,15 @@ class PrefillDecodeScheduler:
                     current_request.request_id, current_request.prompt_tokens
                 )
         return processed
+
+    def _rotate_prefill_candidates(self, candidates: List[_Request]) -> List[_Request]:
+        """Return prefill candidates beginning at the fair scheduling cursor."""
+
+        if not candidates:
+            return []
+        ids = [request.request_id for request in candidates]
+        start = ids.index(self._prefill_cursor) if self._prefill_cursor in ids else 0
+        return candidates[start:] + candidates[:start]
 
     def _run_decode(self, backend: InferenceBackend) -> List[str]:
         self._last_decode_count = 0
