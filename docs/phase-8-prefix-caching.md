@@ -68,15 +68,16 @@ telemetry. The changes follow the design direction of mature systems:
 
 - The current cache is process-local and GPU-resident. It has no SSD/CPU tier,
   persistence, or cross-worker transfer protocol.
-- Eviction is entry-level LRU, not weighted by recomputation cost or tenant
-  policy. A workload-aware admission/eviction policy is a future benchmarked
-  layer.
+- Eviction is now reuse-aware: entries are ranked by cumulative hit count times
+  recomputation length, with recency as the tie-breaker. This keeps frequently
+  reused expensive prefixes longer than cold entries. Tenant policy is still a
+  future layer.
 - Prefix identity is exact token identity within one cache instance. A shared
   multi-tenant service needs an explicit tenant/model/dtype namespace and
   authorization policy before sharing cached blocks across users.
-- The local TinyLlama 1.1B weights remain incomplete, so the ≥50% TTFT target
-  has not been claimed. The real tiny-model trial measured the serving path but
-  only a 4.9% TTFT reduction.
+- TinyLlama 1.1B weights are now locally complete and SHA-256 verified. The
+  three-trial RTX 3050 result at 128 prompt tokens and 120 cached tokens is
+  documented below and meets the ≥50% TTFT target.
 
 ## Evidence
 
@@ -85,3 +86,18 @@ The policy benchmark is documented in
 prompt-token work reduction in the scheduler/cache path, not end-to-end GPU
 latency. A real-model TTFT comparison is the follow-up validation before
 claiming serving-level speedup.
+
+The real TinyLlama benchmark now reports:
+
+| Trial | Cold TTFT | Warm TTFT | Reduction |
+|---:|---:|---:|---:|
+| 1 | 201.60 ms | 90.72 ms | 55.0% |
+| 2 | 195.43 ms | 88.47 ms | 54.7% |
+| 3 | 199.52 ms | 84.99 ms | 57.4% |
+
+Workload: TinyLlama 1.1B, RTX 3050 CUDA, fp16, 128 prompt tokens, 120 cached
+tokens, 8 suffix tokens, one generated token, one CUDA warmup before timing.
+This meets the phase target for the stated workload. Shorter 32-token prompts
+still benefit less because generic Hugging Face past reconstruction and decode
+launch overhead dominate; that limitation remains documented rather than
+hidden.

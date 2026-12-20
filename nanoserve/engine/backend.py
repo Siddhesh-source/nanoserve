@@ -29,6 +29,7 @@ class HuggingFaceBackend:
         self.model = model
         self.cache = cache
         self.sampler = sampler or Sampler(strategy="greedy")
+        self._fresh_prefill_requests: set[str] = set()
 
     @torch.no_grad()
     def prefill(self, batch: Tuple[ModelBatchItem, ...]) -> None:
@@ -39,6 +40,7 @@ class HuggingFaceBackend:
             groups.setdefault((len(item.token_ids), item.sequence_length), []).append(item)
         for group in groups.values():
             self._prefill_group(tuple(group))
+            self._fresh_prefill_requests.update(item.request_id for item in group)
 
     @torch.no_grad()
     def decode(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
@@ -47,8 +49,19 @@ class HuggingFaceBackend:
         if not batch:
             return {}
         if self._supports_direct_gpt_neox():
-            return self._decode_gpt_neox_paged(batch)
-        past_by_request = self._past_batch_from_cache(batch)
+            direct_tokens = self._decode_gpt_neox_paged(batch)
+            self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
+            return direct_tokens
+        first_decode = self._fresh_prefill_requests.intersection(item.request_id for item in batch)
+        past_lengths = tuple(
+            (
+                max(0, item.sequence_length - 1)
+                if item.request_id in first_decode
+                else item.sequence_length
+            )
+            for item in batch
+        )
+        past_by_request = self._past_batch_from_cache(batch, past_lengths)
         past_key_values, lengths = self._pad_past(past_by_request)
         max_length = max(lengths)
         input_ids = torch.tensor(
@@ -72,7 +85,7 @@ class HuggingFaceBackend:
             use_cache=True,
         )
         legacy_past = self._as_legacy_past(outputs.past_key_values)
-        tokens = torch.stack(
+        sampled_tokens = torch.stack(
             [
                 (item.sampler or self.sampler)
                 .sample(outputs.logits[row : row + 1, -1, :])
@@ -83,7 +96,8 @@ class HuggingFaceBackend:
         for row, item in enumerate(batch):
             compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
             self._write_new_kv(item, compact_past, 1)
-        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
+        self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
+        return {item.request_id: int(sampled_tokens[row].item()) for row, item in enumerate(batch)}
 
     def _supports_direct_gpt_neox(self) -> bool:
         """Return whether the wrapped model exposes the GPT-NeoX internals we use."""
@@ -229,16 +243,26 @@ class HuggingFaceBackend:
 
     def _pad_past(
         self, past_by_request: List[Any]
-    ) -> Tuple[Tuple[Tuple[torch.Tensor, torch.Tensor], ...], List[int]]:
-        lengths = [past[0][0].shape[2] for past in past_by_request]
+    ) -> Tuple[Optional[Tuple[Tuple[torch.Tensor, torch.Tensor], ...]], List[int]]:
+        lengths = [0 if past is None else past[0][0].shape[2] for past in past_by_request]
+        if not any(lengths):
+            return None, lengths
         max_length = max(lengths)
-        layer_count = len(past_by_request[0])
+        layer_count = self.cache.config.num_layers
         padded_layers = []
         for layer_idx in range(layer_count):
             keys = []
             values = []
             for past in past_by_request:
-                key, value = past[layer_idx]
+                if past is None:
+                    key = torch.empty(
+                        (1, self.cache.config.num_kv_heads, 0, self.cache.config.head_dim),
+                        dtype=self.cache.config.dtype,
+                        device=self.cache.config.device,
+                    )
+                    value = torch.empty_like(key)
+                else:
+                    key, value = past[layer_idx]
                 padding = max_length - key.shape[2]
                 if padding:
                     key = torch.nn.functional.pad(key, (0, 0, 0, padding))
@@ -347,17 +371,29 @@ class HuggingFaceBackend:
     def release(self, request_id: str) -> None:
         """Drop model-side past state for a terminal request."""
 
-        del request_id
+        self._fresh_prefill_requests.discard(request_id)
 
     def _past_batch_from_cache(
-        self, batch: Tuple[ModelBatchItem, ...]
+        self,
+        batch: Tuple[ModelBatchItem, ...],
+        lengths: Tuple[int, ...] | None = None,
     ) -> List[Tuple[Tuple[torch.Tensor, torch.Tensor], ...] | None]:
         """Reconstruct model past states from authoritative paged storage."""
 
-        lengths = tuple(item.sequence_length for item in batch)
+        lengths = tuple(item.sequence_length for item in batch) if lengths is None else lengths
         if not batch or max(lengths, default=0) == 0:
             return [None for _ in batch]
         sequence_ids = tuple(item.request_id for item in batch)
+        if len(batch) == 1:
+            keys_by_layer = []
+            values_by_layer = []
+            sequence_id = sequence_ids[0]
+            length = lengths[0]
+            for layer_idx in range(self.cache.config.num_layers):
+                keys, values = self.cache.read(sequence_id, layer_idx, length)
+                keys_by_layer.append(keys.transpose(0, 1).unsqueeze(0).contiguous())
+                values_by_layer.append(values.transpose(0, 1).unsqueeze(0).contiguous())
+            return [tuple(zip(keys_by_layer, values_by_layer))]
         layer_batches = [
             self.cache.read_batch(sequence_ids, layer_idx, lengths)
             for layer_idx in range(self.cache.config.num_layers)

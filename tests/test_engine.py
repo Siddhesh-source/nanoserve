@@ -42,6 +42,7 @@ class FakeCausalLM:
 
     def __init__(self) -> None:
         self.batch_sizes = []
+        self.past_lengths = []
 
     def __call__(
         self,
@@ -53,6 +54,7 @@ class FakeCausalLM:
     ):
         self.batch_sizes.append(input_ids.shape[0])
         past_length = 0 if past_key_values is None else past_key_values[0][0].shape[2]
+        self.past_lengths.append(past_length)
         total_length = past_length + input_ids.shape[1]
         batch_size = input_ids.shape[0]
         key = torch.arange(total_length * 2, dtype=torch.float32).reshape(1, 1, total_length, 2)
@@ -223,6 +225,7 @@ def test_hugging_face_backend_decodes_multiple_requests_in_one_forward() -> None
     assert first in scheduler._terminal
     assert second in scheduler._terminal
     assert backend.model.model.batch_sizes[:2] == [2, 2]
+    assert backend.model.model.past_lengths[:2] == [0, 0]
     assert not hasattr(backend, "_past_key_values")
 
 
