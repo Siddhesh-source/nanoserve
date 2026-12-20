@@ -167,6 +167,8 @@ python benchmarks/compare_vllm.py
 ### 10. Chunked Prefill Policies (`chunked_prefill.py`)
 - Compares insertion-order, fair round-robin, and adaptive chunk allocation on a mixed
   long-prompt/short-prompt workload.
+- The adaptive policy sweeps short-request thresholds of default, 4, 8, and 16
+  tokens so latency/throughput trade-offs are visible.
 - Reports p95 TTFT, p95 inter-token latency, prefill wait steps, and scheduler
   chunk counts.
 - This isolates scheduler policy; it is not a GPU throughput benchmark.
