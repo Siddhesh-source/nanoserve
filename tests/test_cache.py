@@ -142,6 +142,47 @@ def test_prefix_cache_reuses_longest_complete_block_prefix(cache: PagedKVCache) 
     assert cache.match_prefix(prefix + (9,)) == 8
     assert cache.match_prefix(prefix[:6] + (9,)) == 4
     assert cache.match_prefix((99, 2, 3, 4)) == 0
+    assert cache.prefix_entries == 2
+    assert cache.prefix_hits == 2
+    assert cache.prefix_misses == 1
+    assert cache.prefix_hit_tokens == 12
+
+
+def test_prefix_cache_evicts_lru_entries_under_capacity_pressure() -> None:
+    """Reusable entries may be dropped, but live sequence ownership remains explicit."""
+
+    cache = PagedKVCache(KVCacheConfig(2, 4, 1, 1, 2, dtype=torch.float32))
+    for sequence_id, prefix in (("a", (1, 2, 3, 4)), ("b", (5, 6, 7, 8))):
+        cache.allocate_sequence(sequence_id, num_tokens=4)
+        cache.register_prefix(sequence_id, prefix)
+        cache.release_sequence(sequence_id)
+
+    assert cache.prefix_entries == 2
+    cache.allocate_sequence("live", reserved_tokens=8)
+
+    assert cache.prefix_entries == 0
+    assert cache.prefix_evictions == 2
+    cache.release_sequence("live")
+    assert cache.free_blocks == cache.config.num_blocks
+
+
+def test_prefix_cache_eviction_does_not_invalidate_shared_live_sequence() -> None:
+    """Evicting the index cannot free a block still owned by an active request."""
+
+    cache = PagedKVCache(KVCacheConfig(2, 4, 1, 1, 2, dtype=torch.float32))
+    prefix = (1, 2, 3, 4)
+    cache.allocate_sequence("seed", num_tokens=4)
+    cache.register_prefix("seed", prefix)
+    cache.release_sequence("seed")
+    cache.allocate_sequence("live", num_tokens=4, reserved_tokens=4, prefix_tokens=prefix)
+    cache.allocate_sequence("pressure", reserved_tokens=4)
+
+    cache.clear_prefix_cache()
+    assert cache.get_num_tokens("live") == 4
+    assert cache.get_block_table("live")
+    cache.release_sequence("live")
+    cache.release_sequence("pressure")
+    assert cache.free_blocks == cache.config.num_blocks
 
 
 def test_prefix_cache_copy_on_write_isolates_shared_sequences(
