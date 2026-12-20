@@ -9,7 +9,7 @@ from transformers.models.gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..cache import PagedKVCache
 from ..paged_attention import paged_decode_attention
 from ..sampling import Sampler
-from .types import InferenceBackend, ModelBatchItem
+from .types import ModelBatchItem
 
 
 class HuggingFaceBackend:
@@ -52,7 +52,9 @@ class HuggingFaceBackend:
         past_key_values, lengths = self._pad_past(past_by_request)
         max_length = max(lengths)
         input_ids = torch.tensor(
-            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+            [item.token_ids for item in batch],
+            device=self.model.device,
+            dtype=torch.long,
         )
         attention_mask = torch.zeros(
             (len(batch), max_length + 1), device=self.model.device, dtype=torch.long
@@ -118,7 +120,9 @@ class HuggingFaceBackend:
         transformer = hf_model.gpt_neox
         lengths = tuple(max(0, item.sequence_length - 1) for item in batch)
         input_ids = torch.tensor(
-            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+            [item.token_ids for item in batch],
+            device=self.model.device,
+            dtype=torch.long,
         )
         position_ids = torch.tensor(lengths, device=self.model.device, dtype=torch.long).unsqueeze(
             1
@@ -132,7 +136,9 @@ class HuggingFaceBackend:
                 attention, "num_attention_heads", hf_model.config.num_attention_heads
             )
             head_size = getattr(
-                attention, "head_size", hf_model.config.hidden_size // num_attention_heads
+                attention,
+                "head_size",
+                hf_model.config.hidden_size // num_attention_heads,
             )
             norm_factor = getattr(attention, "norm_factor", head_size**-0.5)
             residual = hidden_states
@@ -284,7 +290,9 @@ class HuggingFaceBackend:
                 for layer_idx in range(self.cache.config.num_layers)
             )
         input_ids = torch.tensor(
-            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+            [item.token_ids for item in batch],
+            device=self.model.device,
+            dtype=torch.long,
         )
         attention_length = batch[0].sequence_length + len(batch[0].token_ids)
         attention_mask = torch.ones(
@@ -304,7 +312,9 @@ class HuggingFaceBackend:
             self._write_new_kv(item, row_past, len(item.token_ids))
 
     @staticmethod
-    def _as_legacy_past(past_key_values: Any) -> Tuple[Tuple[torch.Tensor, torch.Tensor], ...]:
+    def _as_legacy_past(
+        past_key_values: Any,
+    ) -> Tuple[Tuple[torch.Tensor, torch.Tensor], ...]:
         """Normalize legacy and modern Transformers cache containers."""
 
         if hasattr(past_key_values, "to_legacy_cache"):

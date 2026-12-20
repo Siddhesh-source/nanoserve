@@ -33,6 +33,14 @@ class _SequenceState:
     reserved_tokens: int = 0
 
 
+@dataclass(frozen=True)
+class _PrefixEntry:
+    """Reusable complete-block prefix owned by the prefix index."""
+
+    tokens: Tuple[int, ...]
+    block_table: Tuple[int, ...]
+
+
 class PagedKVCache:
     """Store sequence KV tensors in fixed-size blocks."""
 
@@ -49,7 +57,9 @@ class PagedKVCache:
         self._keys = torch.empty(shape, dtype=config.dtype, device=config.device)
         self._values = torch.empty_like(self._keys)
         self._free_blocks = list(range(config.num_blocks - 1, -1, -1))
+        self._block_refcounts = [0] * config.num_blocks
         self._sequences: Dict[str, _SequenceState] = {}
+        self._prefix_entries: Dict[Tuple[int, ...], _PrefixEntry] = {}
 
     @property
     def capacity_tokens(self) -> int:
@@ -93,19 +103,78 @@ class PagedKVCache:
 
         return len(self._free_blocks)
 
+    @property
+    def prefix_entries(self) -> int:
+        """Return the number of reusable prefixes in the index."""
+
+        return len(self._prefix_entries)
+
+    @property
+    def prefix_blocks(self) -> int:
+        """Return the number of physical blocks held by prefix entries."""
+
+        return len(
+            {block for entry in self._prefix_entries.values() for block in entry.block_table}
+        )
+
     def allocate_sequence(
         self,
         sequence_id: str,
         num_tokens: int = 0,
         reserved_tokens: int | None = None,
+        prefix_tokens: Tuple[int, ...] | None = None,
     ) -> Tuple[int, ...]:
         """Create a sequence and reserve logical capacity for future growth."""
 
         capacity = num_tokens if reserved_tokens is None else reserved_tokens
         self._validate_new_sequence(sequence_id, num_tokens, capacity)
-        blocks = self._reserve_blocks(self._blocks_needed(capacity))
-        self._sequences[sequence_id] = _SequenceState(list(blocks), num_tokens, capacity)
+        matched_tokens = num_tokens
+        shared_blocks: Tuple[int, ...] = ()
+        if prefix_tokens:
+            matched_tokens, shared_blocks = self._longest_prefix(prefix_tokens)
+            if matched_tokens > num_tokens:
+                raise ValueError("prefix match cannot exceed num_tokens")
+        total_blocks = self._blocks_needed(capacity)
+        if len(shared_blocks) > total_blocks:
+            raise ValueError("prefix match exceeds reserved sequence capacity")
+        new_blocks = self._reserve_blocks(total_blocks - len(shared_blocks))
+        for block in shared_blocks:
+            self._block_refcounts[block] += 1
+        blocks = shared_blocks + new_blocks
+        self._sequences[sequence_id] = _SequenceState(list(blocks), matched_tokens, capacity)
         return blocks
+
+    def match_prefix(self, tokens: Tuple[int, ...]) -> int:
+        """Return the longest complete-block cached prefix length."""
+
+        matched_tokens, _ = self._longest_prefix(tokens)
+        return matched_tokens
+
+    def register_prefix(self, sequence_id: str, tokens: Tuple[int, ...]) -> int:
+        """Index complete prompt blocks from a live sequence for later reuse."""
+
+        state = self._get_state(sequence_id)
+        complete_tokens = len(tokens) - len(tokens) % self.config.block_size
+        if complete_tokens == 0 or complete_tokens > state.num_tokens:
+            return 0
+        prefix = tuple(tokens[:complete_tokens])
+        block_count = self._blocks_needed(complete_tokens)
+        if prefix in self._prefix_entries:
+            return complete_tokens
+        block_table = tuple(state.block_table[:block_count])
+        for block in block_table:
+            self._block_refcounts[block] += 1
+        self._prefix_entries[prefix] = _PrefixEntry(prefix, block_table)
+        return complete_tokens
+
+    def clear_prefix_cache(self) -> None:
+        """Release all prefix-index ownership while keeping live sequences safe."""
+
+        entries = tuple(self._prefix_entries.values())
+        self._prefix_entries.clear()
+        for entry in entries:
+            for block in entry.block_table:
+                self._release_block(block)
 
     def append_tokens(self, sequence_id: str, num_tokens: int) -> Tuple[int, ...]:
         """Grow a sequence and return newly added physical blocks."""
@@ -131,8 +200,8 @@ class PagedKVCache:
         state = self._sequences.pop(sequence_id, None)
         if state is None:
             raise KeyError(f"Unknown sequence: {sequence_id}")
-        self._free_blocks.extend(state.block_table)
-        self._free_blocks.sort(reverse=True)
+        for block in state.block_table:
+            self._release_block(block)
 
     def get_block_table(self, sequence_id: str) -> Tuple[int, ...]:
         """Return physical block IDs in logical token order."""
@@ -181,7 +250,7 @@ class PagedKVCache:
         for offset in range(keys.shape[0]):
             position = start_position + offset
             block_index, slot = divmod(position, self.config.block_size)
-            physical_block = state.block_table[block_index]
+            physical_block = self._ensure_writable_block(state, block_index)
             self._keys[layer_idx, physical_block, slot].copy_(keys[offset])
             self._values[layer_idx, physical_block, slot].copy_(values[offset])
 
@@ -234,7 +303,12 @@ class PagedKVCache:
         ):
             raise ValueError("num_tokens must match sequence_ids and fit materialized lengths")
         max_length = max(lengths, default=0)
-        shape = (len(states), max_length, self.config.num_kv_heads, self.config.head_dim)
+        shape = (
+            len(states),
+            max_length,
+            self.config.num_kv_heads,
+            self.config.head_dim,
+        )
         keys = torch.zeros(shape, dtype=self.config.dtype, device=self.config.device)
         values = torch.zeros_like(keys)
         if not states or max_length == 0:
@@ -322,7 +396,37 @@ class PagedKVCache:
         blocks = tuple(self._free_blocks[-count:]) if count else ()
         if count:
             del self._free_blocks[-count:]
+            for block in blocks:
+                self._block_refcounts[block] = 1
         return blocks
+
+    def _release_block(self, block: int) -> None:
+        self._block_refcounts[block] -= 1
+        if self._block_refcounts[block] == 0:
+            self._free_blocks.append(block)
+            self._free_blocks.sort(reverse=True)
+
+    def _ensure_writable_block(self, state: _SequenceState, block_index: int) -> int:
+        block = state.block_table[block_index]
+        if self._block_refcounts[block] == 1:
+            return block
+        replacement = self._reserve_blocks(1)[0]
+        self._keys[:, replacement].copy_(self._keys[:, block])
+        self._values[:, replacement].copy_(self._values[:, block])
+        self._release_block(block)
+        state.block_table[block_index] = replacement
+        return replacement
+
+    def _longest_prefix(self, tokens: Tuple[int, ...]) -> Tuple[int, Tuple[int, ...]]:
+        best: _PrefixEntry | None = None
+        for entry in self._prefix_entries.values():
+            if (
+                len(entry.tokens) <= len(tokens)
+                and tuple(tokens[: len(entry.tokens)]) == entry.tokens
+            ):
+                if best is None or len(entry.tokens) > len(best.tokens):
+                    best = entry
+        return (0, ()) if best is None else (len(best.tokens), best.block_table)
 
     def _get_state(self, sequence_id: str) -> _SequenceState:
         if sequence_id not in self._sequences:

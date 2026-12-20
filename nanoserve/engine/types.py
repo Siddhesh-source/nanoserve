@@ -1,8 +1,8 @@
 """Shared contracts and request state for the inference engine."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import List, Mapping, Optional, Protocol, Tuple
+from typing import Mapping, Optional, Protocol, Tuple
 
 from ..sampling import Sampler
 

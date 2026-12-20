@@ -21,11 +21,11 @@ NanoServe is an LLM inference engine implementing PagedAttention, continuous bat
 - [x] OpenAI-compatible `/v1/chat/completions` with JSON and SSE streaming
 - [x] Integrated API lifecycle, auth, health, model discovery, and cancellation tests
 - [x] GPT-NeoX direct paged-attention decode reference path
+- [x] Complete-block prefix KV caching with copy-on-write isolation
 
 ### Planned
 
 - Automated benchmark harness
-- Prefix caching for shared prompts
 - Speculative decoding with draft model
 - Chunked prefill for long prompts
 - int8 weight quantization

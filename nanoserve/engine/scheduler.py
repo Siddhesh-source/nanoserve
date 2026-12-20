@@ -205,6 +205,8 @@ class PrefillDecodeScheduler:
             "logical_kv_tokens": float(self.cache.logical_tokens),
             "reserved_kv_tokens": float(self.cache.reserved_tokens),
             "kv_padding_tokens": float(self.cache.padding_tokens),
+            "prefix_entries": float(self.cache.prefix_entries),
+            "prefix_blocks": float(self.cache.prefix_blocks),
         }
 
     def event_records(self) -> List[Dict[str, object]]:
@@ -237,18 +239,23 @@ class PrefillDecodeScheduler:
                 remaining.append(request)
                 continue
             try:
+                prefix_length = self.cache.match_prefix(request.prompt_tokens)
                 self.cache.allocate_sequence(
                     request.request_id,
-                    0,
+                    prefix_length,
                     reserved_tokens=len(request.prompt_tokens) + request.max_new_tokens,
+                    prefix_tokens=request.prompt_tokens,
                 )
             except CacheCapacityError:
                 remaining.append(request)
                 continue
             request.phase = RequestPhase.PREFILL
+            request.prefill_position = prefix_length
             request.started_at = perf_counter()
             self._running[request.request_id] = request
             admitted.append(request.request_id)
+            if request.prefill_position == len(request.prompt_tokens):
+                request.phase = RequestPhase.DECODE
         self._waiting = remaining
         return admitted
 
@@ -285,6 +292,9 @@ class PrefillDecodeScheduler:
             processed += chunk_size
             if current_request.prefill_position == len(current_request.prompt_tokens):
                 current_request.phase = RequestPhase.DECODE
+                self.cache.register_prefix(
+                    current_request.request_id, current_request.prompt_tokens
+                )
         return processed
 
     def _run_decode(self, backend: InferenceBackend) -> List[str]:
