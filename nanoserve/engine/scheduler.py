@@ -59,8 +59,8 @@ class PrefillDecodeScheduler:
             raise ValueError("prefill_budget_tokens must be positive")
         if speculative_tokens < 0:
             raise ValueError("speculative_tokens must be non-negative")
-        if prefill_policy not in {"fair", "insertion"}:
-            raise ValueError("prefill_policy must be 'fair' or 'insertion'")
+        if prefill_policy not in {"fair", "insertion", "adaptive"}:
+            raise ValueError("prefill_policy must be 'fair', 'insertion', or 'adaptive'")
         if prefill_chunk_size <= 0:
             raise ValueError("prefill_chunk_size must be positive")
         self.cache = cache
@@ -318,7 +318,7 @@ class PrefillDecodeScheduler:
                 self.cache.append_tokens(request.request_id, chunk_size)
                 budget -= chunk_size
                 self._prefill_chunks += 1
-        else:
+        elif self.prefill_policy == "fair":
             ordered = self._rotate_prefill_candidates(candidates)
             allocated: Dict[str, int] = {}
             last_request_id: Optional[str] = None
@@ -348,6 +348,34 @@ class PrefillDecodeScheduler:
                 candidate_ids = [request.request_id for request in candidates]
                 next_index = (candidate_ids.index(last_request_id) + 1) % len(candidate_ids)
                 self._prefill_cursor = candidate_ids[next_index]
+        else:
+            short_candidates = [
+                request
+                for request in candidates
+                if len(request.prompt_tokens) - request.prefill_position <= self.prefill_chunk_size
+            ]
+            if short_candidates:
+                for request in short_candidates:
+                    if budget <= 0:
+                        break
+                    remaining = len(request.prompt_tokens) - request.prefill_position
+                    chunk_size = min(remaining, budget)
+                    chunks[request.request_id] = chunk_size
+                    self.cache.append_tokens(request.request_id, chunk_size)
+                    budget -= chunk_size
+                    self._prefill_chunks += 1
+            else:
+                for request in candidates:
+                    if budget <= 0:
+                        break
+                    chunk_size = min(len(request.prompt_tokens) - request.prefill_position, budget)
+                    if chunk_size == 0:
+                        request.phase = RequestPhase.DECODE
+                        continue
+                    chunks[request.request_id] = chunk_size
+                    self.cache.append_tokens(request.request_id, chunk_size)
+                    budget -= chunk_size
+                    self._prefill_chunks += 1
 
         selected_ids = set(chunks)
         for request in candidates:

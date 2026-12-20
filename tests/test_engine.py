@@ -150,6 +150,27 @@ def test_fair_prefill_prevents_short_request_starvation() -> None:
     assert [item.request_id for item in insertion_backend.prefill_batches[0]] == ["long"]
 
 
+def test_adaptive_prefill_isolates_short_request_before_long_prompt() -> None:
+    """Adaptive chunking completes a short prompt without a mixed long batch."""
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(32, 4, 1, 1, 2)),
+        max_batch_size=2,
+        prefill_budget_tokens=4,
+        prefill_policy="adaptive",
+        prefill_chunk_size=2,
+    )
+    scheduler.submit(tuple(range(8)), 2, request_id="long")
+    scheduler.submit((9, 10), 1, request_id="short")
+    backend = FakeBackend()
+
+    result = scheduler.step(backend)
+
+    assert result.completed == ("short",)
+    assert [item.request_id for item in backend.prefill_batches[0]] == ["short"]
+    assert scheduler.get_request("long")["phase"] == RequestPhase.PREFILL.value
+
+
 def test_scheduler_skips_cached_prompt_prefix() -> None:
     """A complete cached prefix is omitted from the next backend prefill batch."""
 
