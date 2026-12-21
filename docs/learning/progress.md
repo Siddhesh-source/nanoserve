@@ -9,3 +9,4 @@
 | Fused CUDA int8 GEMM | Quantized execution optimization | Currently learning | CUDA parity/fallback tests and RTX 3050 short/128-token comparison | Evaluate kernel fusion, mature runtimes, and larger-batch serving evidence |
 | bitsandbytes int8 backend | Quantized execution optimization | Currently learning | 13 CUDA tests and TinyLlama RTX 3050 comparison | Evaluate larger-batch serving or reduce per-layer launch count |
 | Int8 batch scaling | Quantized serving optimization | Currently learning | TinyLlama RTX 3050 batch 1/4/16 prefill-proxy matrix; bitsandbytes +30.9% aggregate at batch 16 | Run scheduler-integrated SLO and cancellation benchmark |
+| Scheduler-integrated quantization | Quantized serving optimization | Currently learning | Real scheduler/KV matrix at concurrency 1/4/16; all cleanup checks pass; no throughput promotion | Test realistic arrivals, cancellation, and longer outputs |
