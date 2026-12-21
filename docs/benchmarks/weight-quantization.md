@@ -1,15 +1,17 @@
-# Weight-only int8 quantization
+# Weight-only int8 quantization and fused GEMM
 
 ## What this measures
 
-This benchmark compares the default floating-point TinyLlama model with
-NanoServe's portable, per-output-channel int8 weight-only representation. It
-measures model storage, perplexity on a fixed four-sentence calibration set,
-and synchronized full-forward latency.
+This benchmark compares the default floating-point TinyLlama model, the
+portable per-output-channel int8 representation, and the opt-in CUDA int8 GEMM
+backend. It measures model storage, perplexity on a fixed four-sentence
+calibration set, and synchronized full-forward latency.
 
 The quantized layer is a reference implementation. It stores compact int8
-weights but dequantizes each layer during every forward pass. It is therefore
-portable and testable, but is not an optimized CUDA int8 kernel.
+weights but dequantizes each layer during every forward pass. The CUDA backend
+quantizes activations per token and uses integer accumulation without
+reconstructing floating-point weights. It is guarded to workloads with at
+least 32 rows because launch overhead dominates short decode-shaped matrices.
 
 ## Reproduction
 
@@ -17,7 +19,7 @@ portable and testable, but is not an optimized CUDA int8 kernel.
 $env:PYTHONPATH = (Get-Location).Path
 py -3.10 -m benchmarks.quantization `
   --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 `
-  --device cuda --warmups 1 --repetitions 3 `
+  --device cuda --sequence-length 128 --warmups 1 --repetitions 3 `
   --output results/quantization.csv
 ```
 
@@ -29,8 +31,9 @@ repetitions.
 
 | Variant | Whole-model storage | Calibration perplexity | Median forward | Forward throughput |
 |---|---:|---:|---:|---:|
-| Floating point | 2,200,099,584 B | 51.3205 | 71.3 ms | 14.02/s |
-| Portable int8 weight-only | 1,232,792,320 B | 51.5024 | 107.9 ms | 9.27/s |
+| Floating point | 2,200,099,584 B | 51.3205 | 67.7 ms | 14.76/s |
+| Portable int8 weight-only | 1,232,792,320 B | 51.5024 | 95.2 ms | 10.50/s |
+| CUDA int8 GEMM | 1,232,792,320 B | 51.5024 | 154.8 ms | 6.46/s |
 
 The quantized path replaced 154 linear layers; the default `lm_head` exclusion
 keeps the language-model output head in floating point. Effective whole-model
@@ -42,16 +45,22 @@ fidelity, not a claim about broad downstream quality.
 
 The phase succeeds as a memory optimization: it leaves substantially more room
 for weights and concurrent KV-cache allocations on a 4 GB GPU. It does not
-succeed as a latency optimization. Forward latency was 51.4% slower because
+succeed as a latency optimization at 128 prefill tokens. Forward latency was
+128.6% slower than fp16 because the model launches a separate integer GEMM and
+activation quantization operation for each linear layer. The fused backend was
+6.2% faster than the portable reference at an 8-token control workload, but
+remained 34.0% slower than fp16; this is not a serving promotion result.
+
+The portable path's earlier short-prompt result was 51.4% slower because
 every invocation reconstructs floating-point weights before matrix
 multiplication.
 
-The optimization gate keeps this backend opt-in for memory-constrained
-experiments. Caching dequantized weights would recover latency but give back
-most of the memory reduction, so it is not a valid fix for this objective. The
-next substantive optimization is a fused int8 GEMM backend using torchao,
-bitsandbytes, TensorRT, or a custom CUDA kernel, measured against this
-portable baseline with the same correctness checks.
+The optimization gate keeps both quantized backends opt-in for
+memory-constrained experiments. The CUDA backend is a correctness and
+execution experiment, not the default. The next substantive optimization is
+kernel fusion across activation quantization and the linear projection, or a
+mature library backend such as torchao, bitsandbytes, or TensorRT, measured
+against these baselines with the same correctness checks.
 
 ## Limitations
 

@@ -22,7 +22,7 @@ numbers do not prove.
 | Fused paged attention | Row-wise, vectorized SDPA, and opt-in Triton kernel | CUDA parity and synchronized batch 1/4/16/32 microbenchmark | [Fused paged attention](benchmarks/fused-paged-attention.md) |
 | Chunked prefill policies | Insertion, fair round-robin, and workload-aware adaptive thresholds | Mixed long/short workload with bounded scheduler budget plus TinyLlama RTX 3050 threshold sweep | [Adaptive chunked prefill](benchmarks/chunked-prefill.md) |
 | SLO-adaptive prefill | Dynamic insertion versus short-request isolation under pressure | TinyLlama 1/4/16/32 concurrency matrix on RTX 3050 | [SLO-adaptive prefill](benchmarks/slo-adaptive-prefill.md) |
-| Weight-only quantization | Floating point versus portable per-channel int8 weights | TinyLlama calibration quality, storage, and forward latency on RTX 3050 | [Weight quantization](benchmarks/weight-quantization.md) |
+| Weight quantization and fused GEMM | Floating point, portable int8, and opt-in CUDA int8 GEMM | TinyLlama calibration quality, storage, and forward latency on RTX 3050 | [Weight quantization](benchmarks/weight-quantization.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
 | Scheduler speculative decoding | Normal versus legacy/direct scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle, cache, and commit-path metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 
@@ -61,7 +61,8 @@ python -m benchmarks.speculative_scheduler \
 
 # Portable weight-only quantization
 python -m benchmarks.quantization --device cuda \
-  --warmups 1 --repetitions 3 --output results/quantization.csv
+  --sequence-length 128 --warmups 1 --repetitions 3 \
+  --output results/quantization.csv
 ```
 
 ## Interpretation rule

@@ -22,6 +22,41 @@ def test_quantized_linear_preserves_shape_and_is_close() -> None:
     assert torch.allclose(actual, expected, atol=0.02, rtol=0.02)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA int8 GEMM is required")
+def test_int8_gemm_matches_reference_on_cuda() -> None:
+    torch.manual_seed(11)
+    layer = nn.Linear(64, 48, device="cuda", dtype=torch.float16)
+    reference = QuantizedLinear.from_linear(layer, backend="reference")
+    fused = QuantizedLinear.from_linear(layer, backend="int8_gemm")
+    inputs = torch.randn(32, 64, device="cuda", dtype=torch.float16)
+
+    expected = reference(inputs)
+    actual = fused(inputs)
+
+    assert actual.shape == expected.shape
+    assert torch.allclose(actual, expected, atol=0.12, rtol=0.12)
+
+
+def test_int8_gemm_falls_back_on_cpu() -> None:
+    torch.manual_seed(12)
+    layer = nn.Linear(12, 5)
+    fused = QuantizedLinear.from_linear(layer, backend="int8_gemm")
+    inputs = torch.randn(4, 12)
+
+    assert torch.allclose(fused(inputs), QuantizedLinear.from_linear(layer)(inputs), atol=0.02)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA int8 GEMM is required")
+def test_set_backend_pads_reference_weights_for_cuda() -> None:
+    layer = nn.Linear(63, 47, device="cuda", dtype=torch.float16)
+    quantized = QuantizedLinear.from_linear(layer)
+    quantized.set_backend("int8_gemm")
+
+    assert quantized.backend == "int8_gemm"
+    assert quantized.qweight.shape == (48, 64)
+    assert quantized(torch.randn(32, 63, device="cuda", dtype=torch.float16)).shape == (32, 47)
+
+
 def test_quantized_linear_handles_zero_channel() -> None:
     layer = nn.Linear(3, 2, bias=False)
     with torch.no_grad():
@@ -83,6 +118,8 @@ def test_quantize_model_rejects_bare_linear_root() -> None:
 def test_quantization_rejects_unsupported_width() -> None:
     with pytest.raises(ValueError, match="bits=8"):
         QuantizationConfig(bits=4)
+    with pytest.raises(ValueError, match="backend"):
+        QuantizationConfig(backend="unknown")
 
 
 def test_quantized_state_round_trip() -> None:
