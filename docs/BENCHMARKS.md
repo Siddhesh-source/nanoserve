@@ -25,6 +25,7 @@ numbers do not prove.
 | Weight quantization and int8 backends | Floating point, portable int8, native CUDA int8 GEMM, bitsandbytes, and batch scaling | TinyLlama quality, storage, latency, and prefill-proxy throughput on RTX 3050 | [Weight quantization](benchmarks/weight-quantization.md) |
 | Scheduler-integrated quantization | Quantized backends through scheduler, paged KV, and decode lifecycle | TinyLlama concurrency 1/4/16 with TTFT, inter-token latency, throughput, memory, and cleanup | [Scheduler quantization](benchmarks/quantization-scheduler.md) |
 | Quantized serving stress | Staggered arrivals, mid-generation cancellation, long-output control, and cleanup | TinyLlama RTX 3050 at concurrency 4/16 across four backends | [Quantized serving stress](benchmarks/quantization-serving-stress.md) |
+| Quantized optimization gate | Stage attribution and rejected decode optimizations | RTX 3050 synchronized stage profile plus direct decode and weight-cache comparisons | [Quantized optimization gate](benchmarks/quantization-optimization-gate.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
 | Scheduler speculative decoding | Normal versus legacy/direct scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle, cache, and commit-path metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 

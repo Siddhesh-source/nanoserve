@@ -209,6 +209,10 @@ python benchmarks/compare_vllm.py
   latency, batch utilization, peak GPU memory, and cleanup status.
 - Uses a bounded drain guard and prints case progress so a malformed replay
   fails diagnostically rather than hanging silently.
+- `--profile-stages` adds synchronized prefill/decode attribution; those rows
+  are diagnostic and must not be compared as throughput measurements.
+- `--decode-path direct_llama` enables the already-tested direct path for an
+  explicit comparison; the generic path remains the default.
 
 ### 8. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
