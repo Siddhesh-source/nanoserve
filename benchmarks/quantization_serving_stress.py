@@ -6,7 +6,7 @@ import importlib.util
 import math
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Mapping, Tuple
 
 import torch
 
@@ -58,11 +58,46 @@ def _make_arrival_plan(concurrency: int) -> Dict[int, List[int]]:
     }
 
 
+class _StageTimingBackend:
+    """Measure backend stage wall time without changing scheduler behavior."""
+
+    def __init__(self, backend: Any, synchronize: bool) -> None:
+        self.backend = backend
+        self.synchronize = synchronize
+        self.prefill_ms = 0.0
+        self.decode_ms = 0.0
+
+    def _sync(self) -> None:
+        if self.synchronize:
+            torch.cuda.synchronize()
+
+    def prefill(self, batch: Tuple[Any, ...]) -> None:
+        self._sync()
+        started = time.perf_counter()
+        self.backend.prefill(batch)
+        self._sync()
+        self.prefill_ms += (time.perf_counter() - started) * 1000
+
+    def decode(self, batch: Tuple[Any, ...]) -> Mapping[str, int]:
+        self._sync()
+        started = time.perf_counter()
+        tokens = self.backend.decode(batch)
+        self._sync()
+        self.decode_ms += (time.perf_counter() - started) * 1000
+        return tokens
+
+    def release(self, request_id: str) -> None:
+        """Forward request cleanup to the wrapped backend."""
+        self.backend.release(request_id)
+
+
 def _run_case(
     model: Model,
     variant: str,
     concurrency: int,
     max_new_tokens: int,
+    decode_path: str = "generic",
+    profile_stages: bool = False,
 ) -> Dict[str, float | int | str]:
     """Replay staggered arrivals and cancellations through the scheduler."""
     cache = _make_cache(model)
@@ -80,7 +115,15 @@ def _run_case(
     submitted: set[int] = set()
     cancelled = 0
     scheduler_steps = 0
-    backend = HuggingFaceBackend(model, cache, use_direct_attention=False)
+    if decode_path not in {"generic", "direct_llama"}:
+        raise ValueError("decode_path must be 'generic' or 'direct_llama'")
+    backend_impl = HuggingFaceBackend(
+        model,
+        cache,
+        use_direct_attention=decode_path == "direct_llama",
+        use_direct_llama=decode_path == "direct_llama",
+    )
+    backend = _StageTimingBackend(backend_impl, synchronize=profile_stages)
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
     started = time.perf_counter()
@@ -126,6 +169,8 @@ def _run_case(
     )
     return {
         "variant": variant,
+        "decode_path": decode_path,
+        "profile_stages": int(profile_stages),
         "concurrency": concurrency,
         "scheduler_steps": scheduler_steps,
         "throughput_tokens_per_second": metrics["generated_tokens"] / elapsed,
@@ -138,6 +183,9 @@ def _run_case(
         "allocated_kv_blocks_after": cache.allocated_blocks,
         "logical_kv_tokens_after": cache.logical_tokens,
         "cleanup_ok": cleanup_ok,
+        "prefill_stage_ms": backend.prefill_ms,
+        "decode_stage_ms": backend.decode_ms,
+        "scheduler_control_ms": max(0.0, elapsed * 1000 - backend.prefill_ms - backend.decode_ms),
     }
 
 
@@ -154,6 +202,8 @@ def run(
     ),
     concurrencies: Tuple[int, ...] = (4, 16),
     max_new_tokens: int = 8,
+    decode_path: str = "generic",
+    profile_stages: bool = False,
 ) -> Path:
     """Run stress scenarios at concurrency 4 and 16."""
     if not torch.cuda.is_available():
@@ -170,16 +220,31 @@ def run(
         for concurrency in concurrencies:
             print(
                 f"running variant={variant} concurrency={concurrency} "
-                f"max_new_tokens={max_new_tokens}",
+                f"max_new_tokens={max_new_tokens} decode_path={decode_path} "
+                f"profile_stages={profile_stages}",
                 flush=True,
             )
             for _ in range(warmups):
-                _run_case(model, variant, concurrency, max_new_tokens)
+                _run_case(
+                    model,
+                    variant,
+                    concurrency,
+                    max_new_tokens,
+                    decode_path,
+                    profile_stages,
+                )
             for repetition in range(repetitions):
                 rows.append(
                     {
                         "repetition": repetition + 1,
-                        **_run_case(model, variant, concurrency, max_new_tokens),
+                        **_run_case(
+                            model,
+                            variant,
+                            concurrency,
+                            max_new_tokens,
+                            decode_path,
+                            profile_stages,
+                        ),
                     }
                 )
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -205,6 +270,8 @@ def main() -> None:
     )
     parser.add_argument("--concurrencies", default="4,16")
     parser.add_argument("--max-new-tokens", type=int, default=8)
+    parser.add_argument("--decode-path", choices=("generic", "direct_llama"), default="generic")
+    parser.add_argument("--profile-stages", action="store_true")
     args = parser.parse_args()
     variants = tuple(args.variants.split(","))
     concurrencies = tuple(int(value) for value in args.concurrencies.split(","))
@@ -217,6 +284,8 @@ def main() -> None:
             variants,
             concurrencies,
             args.max_new_tokens,
+            args.decode_path,
+            args.profile_stages,
         )
     )
 

@@ -103,6 +103,25 @@ def test_read_batch_uses_block_tables_and_reports_lengths(cache: PagedKVCache) -
     assert torch.equal(keys[1, 2:], torch.zeros_like(keys[1, 2:]))
 
 
+def test_read_batch_equal_lengths_preserves_contiguous_rows(cache: PagedKVCache) -> None:
+    """The equal-length fast path returns the same logical rows as scalar reads."""
+
+    cache.allocate_sequence("first", num_tokens=5)
+    cache.allocate_sequence("second", num_tokens=5)
+    first_keys = torch.arange(30, dtype=torch.float32).reshape(5, 2, 3)
+    second_keys = first_keys + 100
+    cache.write("first", 0, 0, first_keys, first_keys + 1)
+    cache.write("second", 0, 0, second_keys, second_keys + 1)
+
+    keys, values, lengths = cache.read_batch(("first", "second"), 0)
+
+    assert lengths == (5, 5)
+    assert torch.equal(keys[0], first_keys)
+    assert torch.equal(keys[1], second_keys)
+    assert torch.equal(values[0], first_keys + 1)
+    assert torch.equal(values[1], second_keys + 1)
+
+
 def test_gather_blocks_preserves_physical_block_layout(cache: PagedKVCache) -> None:
     """Direct attention receives blocks in table order without compacting them."""
 
