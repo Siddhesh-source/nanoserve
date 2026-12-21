@@ -23,6 +23,11 @@ py -3.10 -m benchmarks.quantization `
   --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 `
   --device cuda --sequence-length 128 --warmups 1 --repetitions 3 `
   --output results/quantization.csv
+
+# Batch scaling under a prefill-shaped workload
+py -3.10 -m benchmarks.quantization_batch `
+  --sequence-length 128 --warmups 1 --repetitions 3 `
+  --output results/quantization_batch.csv
 ```
 
 Hardware and software: RTX 3050 Laptop GPU, 4 GB VRAM, CUDA PyTorch
@@ -62,6 +67,24 @@ bitsandbytes passed the layer-level parity test and ran on the RTX 3050, but
 did not improve end-to-end latency. Its lower calibration perplexity in this
 run is not automatically a quality win because the four-sentence set is too
 small to support that conclusion.
+
+## Batch-scaling result
+
+The batch benchmark uses the same 128-token input for every row and measures a
+full forward pass. It is a prefill proxy, not end-to-end streaming scheduler
+throughput.
+
+| Batch | fp16 aggregate tok/s | Portable int8 | Native int8 GEMM | bitsandbytes int8 |
+|---:|---:|---:|---:|---:|
+| 1 | 1,544 | 1,385 | 682 | 955 |
+| 4 | 5,676 | 3,600 | 2,546 | 2,974 |
+| 16 | 5,674 | 4,870 | 2,808 | 7,425 |
+
+At batch 16, bitsandbytes was 30.9% faster in aggregate tokens/s than fp16
+while using 44.0% less model storage. Its per-sequence throughput was still
+lower because the aggregate gain comes from processing 16 sequences together.
+The backend remains opt-in because it loses at batch 1 and 4, and scheduler
+admission, KV-cache traffic, and streaming latency were not measured here.
 
 The optimization gate keeps all quantized backends opt-in for
 memory-constrained experiments. The CUDA backend is a correctness and

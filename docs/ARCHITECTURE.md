@@ -473,3 +473,5 @@ int8 GEMM backend uses per-token activation scales and integer accumulation,
 but remains experimental because the RTX 3050 benchmark is slower than fp16.
 An optional bitsandbytes functional backend is available through the
 `quantization` extra and remains opt-in until its serving benchmark improves.
+The batch-scaling experiment shows a 30.9% aggregate prefill-proxy gain at
+batch 16, but no promotion is made for low-concurrency serving.

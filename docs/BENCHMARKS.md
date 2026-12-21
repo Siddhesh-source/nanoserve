@@ -22,7 +22,7 @@ numbers do not prove.
 | Fused paged attention | Row-wise, vectorized SDPA, and opt-in Triton kernel | CUDA parity and synchronized batch 1/4/16/32 microbenchmark | [Fused paged attention](benchmarks/fused-paged-attention.md) |
 | Chunked prefill policies | Insertion, fair round-robin, and workload-aware adaptive thresholds | Mixed long/short workload with bounded scheduler budget plus TinyLlama RTX 3050 threshold sweep | [Adaptive chunked prefill](benchmarks/chunked-prefill.md) |
 | SLO-adaptive prefill | Dynamic insertion versus short-request isolation under pressure | TinyLlama 1/4/16/32 concurrency matrix on RTX 3050 | [SLO-adaptive prefill](benchmarks/slo-adaptive-prefill.md) |
-| Weight quantization and int8 backends | Floating point, portable int8, native CUDA int8 GEMM, and bitsandbytes | TinyLlama calibration quality, storage, and forward latency on RTX 3050 | [Weight quantization](benchmarks/weight-quantization.md) |
+| Weight quantization and int8 backends | Floating point, portable int8, native CUDA int8 GEMM, bitsandbytes, and batch scaling | TinyLlama quality, storage, latency, and prefill-proxy throughput on RTX 3050 | [Weight quantization](benchmarks/weight-quantization.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
 | Scheduler speculative decoding | Normal versus legacy/direct scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle, cache, and commit-path metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 
