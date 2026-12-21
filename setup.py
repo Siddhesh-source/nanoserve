@@ -52,6 +52,9 @@ setup(
         "triton": [
             "triton>=3.3.1,<3.4.0; platform_system == 'Linux' and platform_machine == 'x86_64'",
         ],
+        "quantization": [
+            "bitsandbytes>=0.48.2,<0.49.0",
+        ],
     },
     entry_points={
         "console_scripts": [

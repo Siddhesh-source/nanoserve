@@ -37,6 +37,22 @@ def test_int8_gemm_matches_reference_on_cuda() -> None:
     assert torch.allclose(actual, expected, atol=0.12, rtol=0.12)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA bitsandbytes is required")
+def test_bitsandbytes_matches_reference_on_cuda() -> None:
+    pytest.importorskip("bitsandbytes")
+    torch.manual_seed(13)
+    layer = nn.Linear(64, 48, device="cuda", dtype=torch.float16)
+    reference = QuantizedLinear.from_linear(layer, backend="reference")
+    bnb_layer = QuantizedLinear.from_linear(layer, backend="bitsandbytes")
+    inputs = torch.randn(32, 64, device="cuda", dtype=torch.float16)
+
+    expected = reference(inputs)
+    actual = bnb_layer(inputs)
+
+    assert actual.shape == expected.shape
+    assert torch.allclose(actual, expected, atol=0.12, rtol=0.12)
+
+
 def test_int8_gemm_falls_back_on_cpu() -> None:
     torch.manual_seed(12)
     layer = nn.Linear(12, 5)
