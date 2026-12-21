@@ -24,6 +24,7 @@ numbers do not prove.
 | SLO-adaptive prefill | Dynamic insertion versus short-request isolation under pressure | TinyLlama 1/4/16/32 concurrency matrix on RTX 3050 | [SLO-adaptive prefill](benchmarks/slo-adaptive-prefill.md) |
 | Weight quantization and int8 backends | Floating point, portable int8, native CUDA int8 GEMM, bitsandbytes, and batch scaling | TinyLlama quality, storage, latency, and prefill-proxy throughput on RTX 3050 | [Weight quantization](benchmarks/weight-quantization.md) |
 | Scheduler-integrated quantization | Quantized backends through scheduler, paged KV, and decode lifecycle | TinyLlama concurrency 1/4/16 with TTFT, inter-token latency, throughput, memory, and cleanup | [Scheduler quantization](benchmarks/quantization-scheduler.md) |
+| Quantized serving stress | Staggered arrivals, mid-generation cancellation, long-output control, and cleanup | TinyLlama RTX 3050 at concurrency 4/16 across four backends | [Quantized serving stress](benchmarks/quantization-serving-stress.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
 | Scheduler speculative decoding | Normal versus legacy/direct scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle, cache, and commit-path metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 
@@ -64,6 +65,11 @@ python -m benchmarks.speculative_scheduler \
 python -m benchmarks.quantization --device cuda \
   --sequence-length 128 --warmups 1 --repetitions 3 \
   --output results/quantization.csv
+
+# Quantized serving lifecycle stress (RTX 3050)
+python -m benchmarks.quantization_serving_stress \
+  --warmups 1 --repetitions 3 --concurrencies 4,16 \
+  --max-new-tokens 8 --output results/quantization_serving_stress.csv
 ```
 
 ## Interpretation rule

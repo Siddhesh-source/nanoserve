@@ -198,6 +198,18 @@ python benchmarks/compare_vllm.py
   and paged KV cache, reporting TTFT, inter-token latency, throughput, memory,
   and cleanup state.
 
+### 13. Quantized Serving Stress (`quantization_serving_stress.py`)
+
+- Replays staggered four-request arrival waves at concurrency 4 and 16.
+- Cancels requests during generation and verifies zero live requests and zero
+  allocated/logical KV state after cleanup.
+- Compares fp16, portable int8, native CUDA int8 GEMM, and bitsandbytes through
+  the real scheduler and backend.
+- Reports throughput, completed/cancelled counts, p95 TTFT, p95 inter-token
+  latency, batch utilization, peak GPU memory, and cleanup status.
+- Uses a bounded drain guard and prints case progress so a malformed replay
+  fails diagnostically rather than hanging silently.
+
 ### 8. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
 - Same model, batch size, sequence length
