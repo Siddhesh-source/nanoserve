@@ -11,7 +11,7 @@ import torch
 from torch.nn import functional as F
 
 from nanoserve.model import Model, load_model
-from nanoserve.quantization import quantize_model
+from nanoserve.quantization import QuantizedLinear, quantize_model
 
 CALIBRATION_TEXTS = (
     "Explain why a cache improves repeated computation.",
@@ -26,6 +26,13 @@ def _storage_bytes(model: Model) -> int:
     return sum(t.numel() * t.element_size() for t in model.model.parameters()) + sum(
         t.numel() * t.element_size() for t in model.model.buffers()
     )
+
+
+def _set_backend(model: Model, backend: str) -> None:
+    """Switch all quantized linear layers to one execution backend."""
+    for module in model.model.modules():
+        if isinstance(module, QuantizedLinear):
+            module.set_backend(backend)
 
 
 @torch.no_grad()
@@ -69,11 +76,15 @@ def run(
     device: str = "cuda",
     warmups: int = 2,
     repetitions: int = 5,
+    sequence_length: int = 128,
 ) -> Path:
     """Run the quantization comparison and write a CSV report."""
     dtype = torch.float16 if device.startswith("cuda") else torch.float32
     model = load_model(model_name, device=device, dtype=dtype)
     input_ids = model.encode(CALIBRATION_TEXTS[0])
+    input_ids = input_ids.repeat(1, math.ceil(sequence_length / input_ids.shape[1]))[
+        :, :sequence_length
+    ]
     rows: List[Dict[str, float | int | str]] = []
 
     baseline_bytes = _storage_bytes(model)
@@ -109,6 +120,22 @@ def run(
         }
     )
 
+    _set_backend(model, "int8_gemm")
+    fused_bytes = _storage_bytes(model)
+    fused_quality = _quality(model, CALIBRATION_TEXTS)
+    fused_latency = _latency_ms(model, input_ids, warmups, repetitions)
+    rows.append(
+        {
+            "variant": "cuda_int8_gemm",
+            "parameter_bytes": fused_bytes,
+            "calibration_perplexity": fused_quality,
+            "median_forward_ms": fused_latency,
+            "throughput_forward_per_second": 1000.0 / fused_latency,
+            "layers_quantized": stats.layers_quantized,
+            "compression_ratio": baseline_bytes / fused_bytes,
+        }
+    )
+
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
@@ -125,8 +152,18 @@ def main() -> None:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--warmups", type=int, default=2)
     parser.add_argument("--repetitions", type=int, default=5)
+    parser.add_argument("--sequence-length", type=int, default=128)
     args = parser.parse_args()
-    print(run(args.model, args.output, args.device, args.warmups, args.repetitions))
+    print(
+        run(
+            args.model,
+            args.output,
+            args.device,
+            args.warmups,
+            args.repetitions,
+            args.sequence_length,
+        )
+    )
 
 
 if __name__ == "__main__":

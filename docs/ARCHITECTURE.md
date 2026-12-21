@@ -468,6 +468,6 @@ Seq2 decode:                     █ (5ms)
 
 `nanoserve/quantization.py` replaces eligible floating-point linear layers
 with per-output-channel int8 weights and float32 scales. The portable
-reference path prioritizes memory accounting and correctness; a fused GPU
-backend remains a separate optimization phase because the reference path
-dequantizes on each forward.
+reference path prioritizes memory accounting and correctness. The opt-in CUDA
+int8 GEMM backend uses per-token activation scales and integer accumulation,
+but remains experimental because the RTX 3050 benchmark is slower than fp16.
