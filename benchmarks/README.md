@@ -192,6 +192,8 @@ python benchmarks/compare_vllm.py
   `quantization` extra.
 - The fused path is guarded for at least 32 rows and is not a speedup claim
   until it beats fp16 on the target serving workload.
+- `quantization_batch.py` measures aggregate and per-sequence scaling at batch
+  sizes 1, 4, and 16; it is a prefill proxy, not scheduler throughput.
 
 ### 8. vLLM Comparison (`compare_vllm.py`)
 - Head-to-head on same GPU
