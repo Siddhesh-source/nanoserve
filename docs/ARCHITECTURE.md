@@ -471,3 +471,5 @@ with per-output-channel int8 weights and float32 scales. The portable
 reference path prioritizes memory accounting and correctness. The opt-in CUDA
 int8 GEMM backend uses per-token activation scales and integer accumulation,
 but remains experimental because the RTX 3050 benchmark is slower than fp16.
+An optional bitsandbytes functional backend is available through the
+`quantization` extra and remains opt-in until its serving benchmark improves.

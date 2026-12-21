@@ -188,6 +188,8 @@ python benchmarks/compare_vllm.py
 - Reports whole-model storage, fixed calibration perplexity, median forward
   latency, and forward throughput.
 - Compares the reference path with the opt-in CUDA int8 GEMM path.
+- Includes the optional bitsandbytes backend when installed with the
+  `quantization` extra.
 - The fused path is guarded for at least 32 rows and is not a speedup claim
   until it beats fp16 on the target serving workload.
 

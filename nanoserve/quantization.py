@@ -36,8 +36,8 @@ class QuantizationConfig:
         """Validate configuration at construction time."""
         if self.bits != 8:
             raise ValueError("portable weight-only quantization supports bits=8 only")
-        if self.backend not in {"reference", "int8_gemm"}:
-            raise ValueError("backend must be 'reference' or 'int8_gemm'")
+        if self.backend not in {"reference", "int8_gemm", "bitsandbytes"}:
+            raise ValueError("backend must be 'reference', 'int8_gemm', or 'bitsandbytes'")
 
 
 @dataclass(frozen=True)
@@ -90,8 +90,8 @@ class QuantizedLinear(nn.Module):
             raise ValueError("qweight must be int8 with at least (out_features, in_features) shape")
         if scale.shape != (out_features,) or scale.dtype != torch.float32:
             raise ValueError("scale must be float32 with one value per output channel")
-        if backend not in {"reference", "int8_gemm"}:
-            raise ValueError("backend must be 'reference' or 'int8_gemm'")
+        if backend not in {"reference", "int8_gemm", "bitsandbytes"}:
+            raise ValueError("backend must be 'reference', 'int8_gemm', or 'bitsandbytes'")
         self.in_features = in_features
         self.out_features = out_features
         self.backend = backend
@@ -176,10 +176,37 @@ class QuantizedLinear(nn.Module):
             output = output + bias_value.to(dtype=input.dtype)
         return output
 
+    def _bitsandbytes_forward(self, input: Tensor) -> Optional[Tensor]:
+        """Run the optional bitsandbytes vectorwise int8 path."""
+        if not input.is_cuda or not input.is_floating_point():
+            return None
+        try:
+            import bitsandbytes.functional as bnb_functional  # type: ignore[import-not-found]
+        except (ImportError, OSError):
+            return None
+        original_shape = input.shape[:-1]
+        rows = input.numel() // input.shape[-1]
+        flattened = input.reshape(rows, input.shape[-1]).to(torch.float16)
+        try:
+            quantized_input, row_stats, outliers = bnb_functional.int8_vectorwise_quant(flattened)
+            if outliers is not None:
+                return None
+            quantized_weight = cast(Tensor, getattr(self, "qweight"))[
+                : self.out_features, : self.in_features
+            ]
+            accumulated = bnb_functional.int8_linear_matmul(quantized_input, quantized_weight)
+            weight_stats = cast(Tensor, getattr(self, "scale"))[: self.out_features] * 127.0
+            bias_value = cast(Optional[Tensor], self.bias)
+            bias = None if bias_value is None else bias_value.to(dtype=torch.float16)
+            output = bnb_functional.int8_mm_dequant(accumulated, row_stats, weight_stats, bias=bias)
+        except (RuntimeError, ValueError):
+            return None
+        return output.to(dtype=input.dtype).reshape(*original_shape, self.out_features)
+
     def set_backend(self, backend: str) -> None:
         """Switch execution backend, padding weights if fused GEMM is selected."""
-        if backend not in {"reference", "int8_gemm"}:
-            raise ValueError("backend must be 'reference' or 'int8_gemm'")
+        if backend not in {"reference", "int8_gemm", "bitsandbytes"}:
+            raise ValueError("backend must be 'reference', 'int8_gemm', or 'bitsandbytes'")
         if backend == "int8_gemm":
             qweight = cast(Tensor, getattr(self, "qweight"))
             padded_out = (self.out_features + 7) // 8 * 8
@@ -198,6 +225,10 @@ class QuantizedLinear(nn.Module):
             fused_output = self._int8_gemm_forward(input)
             if fused_output is not None:
                 return fused_output
+        if self.backend == "bitsandbytes":
+            bnb_output = self._bitsandbytes_forward(input)
+            if bnb_output is not None:
+                return bnb_output
         weight = self.dequantized_weight(input.dtype)
         bias_value = cast(Optional[Tensor], self.bias)
         bias = None if bias_value is None else bias_value.to(dtype=input.dtype)

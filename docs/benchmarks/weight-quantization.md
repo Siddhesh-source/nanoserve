@@ -3,9 +3,10 @@
 ## What this measures
 
 This benchmark compares the default floating-point TinyLlama model, the
-portable per-output-channel int8 representation, and the opt-in CUDA int8 GEMM
-backend. It measures model storage, perplexity on a fixed four-sentence
-calibration set, and synchronized full-forward latency.
+portable per-output-channel int8 representation, the native CUDA int8 GEMM
+backend, and the optional bitsandbytes backend. It measures model storage,
+perplexity on a fixed four-sentence calibration set, and synchronized
+full-forward latency.
 
 The quantized layer is a reference implementation. It stores compact int8
 weights but dequantizes each layer during every forward pass. The CUDA backend
@@ -17,6 +18,7 @@ least 32 rows because launch overhead dominates short decode-shaped matrices.
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
+py -3.10 -m pip install -e ".[quantization]"
 py -3.10 -m benchmarks.quantization `
   --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 `
   --device cuda --sequence-length 128 --warmups 1 --repetitions 3 `
@@ -31,9 +33,10 @@ repetitions.
 
 | Variant | Whole-model storage | Calibration perplexity | Median forward | Forward throughput |
 |---|---:|---:|---:|---:|
-| Floating point | 2,200,099,584 B | 51.3205 | 67.7 ms | 14.76/s |
-| Portable int8 weight-only | 1,232,792,320 B | 51.5024 | 95.2 ms | 10.50/s |
-| CUDA int8 GEMM | 1,232,792,320 B | 51.5024 | 154.8 ms | 6.46/s |
+| Floating point | 2,200,099,584 B | 51.3205 | 65.1 ms | 15.37/s |
+| Portable int8 weight-only | 1,232,792,320 B | 51.5024 | 93.5 ms | 10.70/s |
+| CUDA int8 GEMM | 1,232,792,320 B | 51.5024 | 151.4 ms | 6.61/s |
+| bitsandbytes int8 | 1,232,792,320 B | 46.3053 | 151.3 ms | 6.61/s |
 
 The quantized path replaced 154 linear layers; the default `lm_head` exclusion
 keeps the language-model output head in floating point. Effective whole-model
@@ -55,12 +58,16 @@ The portable path's earlier short-prompt result was 51.4% slower because
 every invocation reconstructs floating-point weights before matrix
 multiplication.
 
-The optimization gate keeps both quantized backends opt-in for
+bitsandbytes passed the layer-level parity test and ran on the RTX 3050, but
+did not improve end-to-end latency. Its lower calibration perplexity in this
+run is not automatically a quality win because the four-sentence set is too
+small to support that conclusion.
+
+The optimization gate keeps all quantized backends opt-in for
 memory-constrained experiments. The CUDA backend is a correctness and
 execution experiment, not the default. The next substantive optimization is
 kernel fusion across activation quantization and the linear projection, or a
-mature library backend such as torchao, bitsandbytes, or TensorRT, measured
-against these baselines with the same correctness checks.
+larger-batch serving benchmark where integer kernels can amortize launches.
 
 ## Limitations
 

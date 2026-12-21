@@ -136,6 +136,22 @@ def run(
         }
     )
 
+    _set_backend(model, "bitsandbytes")
+    bnb_bytes = _storage_bytes(model)
+    bnb_quality = _quality(model, CALIBRATION_TEXTS)
+    bnb_latency = _latency_ms(model, input_ids, warmups, repetitions)
+    rows.append(
+        {
+            "variant": "bitsandbytes_int8",
+            "parameter_bytes": bnb_bytes,
+            "calibration_perplexity": bnb_quality,
+            "median_forward_ms": bnb_latency,
+            "throughput_forward_per_second": 1000.0 / bnb_latency,
+            "layers_quantized": stats.layers_quantized,
+            "compression_ratio": baseline_bytes / bnb_bytes,
+        }
+    )
+
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
