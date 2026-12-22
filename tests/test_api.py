@@ -8,7 +8,14 @@ from httpx import ASGITransport, AsyncClient
 from openai import AsyncOpenAI
 from types import SimpleNamespace
 
-from nanoserve.api import InferenceService, create_app
+from nanoserve.api import (
+    APIError,
+    ChatMessage,
+    InferenceService,
+    _StreamEvent,
+    _messages_to_tokens,
+    create_app,
+)
 from nanoserve.model import Model
 
 
@@ -207,3 +214,145 @@ async def test_api_rejects_request_larger_than_configured_kv_capacity() -> None:
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "context_length_exceeded"
+
+
+@pytest.mark.asyncio
+async def test_api_validation_errors_use_openai_error_envelope() -> None:
+    """Malformed generation options fail before a request reaches the scheduler."""
+
+    app = make_app()
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer secret"},
+                json={
+                    "model": "fake-model",
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "max_tokens": 2,
+                    "max_completion_tokens": 3,
+                },
+            )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+    assert "must match" in response.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_api_rejects_unsupported_stop_sequences_before_submission() -> None:
+    """Unsupported stop controls are reported as validation errors, not ignored."""
+
+    app = make_app()
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer secret"},
+                json={
+                    "model": "fake-model",
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "stop": ["END"],
+                },
+            )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+    assert "stop sequences" in response.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_service_submit_when_stopped_is_explicitly_unavailable() -> None:
+    """Direct service callers receive a stable 503 before touching scheduler state."""
+
+    app = make_app()
+    service = app.state.service
+    with pytest.raises(APIError) as raised:
+        await service.submit((1, 2), 1, service.backend.sampler)
+
+    assert raised.value.status_code == 503
+    assert service.scheduler.waiting_count == 0
+    assert service.scheduler.running_count == 0
+
+
+@pytest.mark.asyncio
+async def test_collect_releases_terminal_request_after_worker_error() -> None:
+    """A non-streaming error must not leave terminal request state behind."""
+
+    app = make_app()
+    service = app.state.service
+    await service.start()
+    state = await service.submit((1, 2), 1, service.backend.sampler)
+    state.terminal = True
+    await state.events.put(_StreamEvent(done=True, finish_reason="error", error="backend failed"))
+
+    with pytest.raises(APIError, match="backend failed"):
+        await service.collect(state)
+
+    assert state.request_id not in service._requests
+    await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_cancel_marks_request_for_worker_owned_scheduler_cleanup() -> None:
+    """Cancellation only marks state outside the worker and never mutates cache directly."""
+
+    service = make_app().state.service
+    await service.start()
+    state = await service.submit((1,), 1, service.backend.sampler)
+
+    await service.cancel(state.request_id)
+
+    assert state.cancelled
+    assert state.request_id in service._cancel_requested
+    await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_publish_worker_error_terminates_all_live_requests() -> None:
+    """A worker exception gives every live consumer a terminal error event."""
+
+    service = make_app().state.service
+    await service.start()
+    first = await service.submit((1,), 1, service.backend.sampler)
+    second = await service.submit((2,), 1, service.backend.sampler)
+
+    await service._publish_worker_error("worker failed")
+
+    assert first.terminal and second.terminal
+    assert (await first.events.get()).error == "worker failed"
+    assert (await second.events.get()).error == "worker failed"
+    await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_admit_failure_becomes_terminal_error_event() -> None:
+    """Admission errors are observable to the request instead of being dropped."""
+
+    service = make_app().state.service
+    await service.start()
+    state = await service.submit((1,), 1, service.backend.sampler)
+
+    def fail_submit(*_args, **_kwargs):
+        raise RuntimeError("admission failed")
+
+    service.scheduler.submit = fail_submit
+    service._admit(state)
+    event = await state.events.get()
+
+    assert state.terminal
+    assert event.done and event.error == "admission failed"
+    await service.stop()
+
+
+def test_chat_template_failure_is_wrapped_as_api_error() -> None:
+    """Tokenizer/template failures have a stable API-facing error type."""
+
+    app = make_app()
+
+    def fail_template(*_args, **_kwargs):
+        raise RuntimeError("template failed")
+
+    app.state.service.model.tokenizer.apply_chat_template = fail_template
+    with pytest.raises(APIError, match="template failed"):
+        _messages_to_tokens(app.state.service.model, [ChatMessage(role="user", content="hello")])

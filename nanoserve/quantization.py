@@ -136,7 +136,7 @@ class QuantizedLinear(nn.Module):
             dtype=dtype
         ).unsqueeze(1)
 
-    def _int8_gemm_forward(self, input: Tensor) -> Optional[Tensor]:
+    def _int8_gemm_forward(self, input: Tensor) -> Optional[Tensor]:  # pragma: no cover
         """Run CUDA int8 GEMM, returning None when the backend is unavailable."""
         int_mm = getattr(torch, "_int_mm", None)
         if not input.is_cuda or int_mm is None or not input.is_floating_point():
@@ -176,7 +176,7 @@ class QuantizedLinear(nn.Module):
             output = output + bias_value.to(dtype=input.dtype)
         return output
 
-    def _bitsandbytes_forward(self, input: Tensor) -> Optional[Tensor]:
+    def _bitsandbytes_forward(self, input: Tensor) -> Optional[Tensor]:  # pragma: no cover
         """Run the optional bitsandbytes vectorwise int8 path."""
         if not input.is_cuda or not input.is_floating_point():
             return None

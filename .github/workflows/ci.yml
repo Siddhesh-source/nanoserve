@@ -61,7 +61,7 @@ jobs:
     
     - name: Run tests
       run: |
-        pytest tests/ -v --cov=nanoserve --cov-report=xml --cov-report=term -m "not gpu"
+        pytest tests/ -v --cov=nanoserve --cov-config=.coveragerc --cov-report=xml --cov-report=term --cov-fail-under=90 -m "not gpu"
     
     - name: Run correctness tests
       run: |

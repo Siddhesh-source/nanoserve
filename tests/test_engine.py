@@ -5,6 +5,7 @@ import torch
 from types import SimpleNamespace
 
 from nanoserve.cache import KVCacheConfig, PagedKVCache
+import nanoserve.engine.backend as backend_module
 from nanoserve.engine import (
     EngineStepResult,
     HuggingFaceBackend,
@@ -427,6 +428,40 @@ def test_decode_failure_releases_all_affected_requests() -> None:
     assert scheduler.get_request(second)["phase"] == RequestPhase.FAILED.value
 
 
+def test_backend_speculative_decode_rejects_missing_context_before_model_call() -> None:
+    """Speculative verification must not create pending state without full context."""
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2))
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache, draft_model=FakeModelWrapper())
+    item = ModelBatchItem(
+        "request", (1,), (), sequence_length=1, remaining_tokens=1, context_tokens=()
+    )
+
+    with pytest.raises(ValueError, match="full context_tokens"):
+        backend.decode_speculative((item,), max_draft_tokens=2)
+
+    assert backend._pending_speculative == {}
+
+
+def test_prefill_cache_write_failure_marks_request_failed_and_releases_blocks() -> None:
+    """A cache write exception must not strand a prefill allocation."""
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2))
+    scheduler = PrefillDecodeScheduler(cache, max_batch_size=1, prefill_budget_tokens=4)
+    request_id = scheduler.submit((1, 2), 1, request_id="write-failure")
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache)
+
+    def fail_write(*_args, **_kwargs):
+        raise RuntimeError("cache write failed")
+
+    cache.write = fail_write
+    with pytest.raises(RuntimeError, match="cache write failed"):
+        scheduler.step(backend)
+
+    assert scheduler.get_request(request_id)["phase"] == RequestPhase.FAILED.value
+    assert cache.allocated_blocks == 0
+
+
 def test_hugging_face_backend_writes_kv_and_releases_past() -> None:
     cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
     scheduler = PrefillDecodeScheduler(cache, max_batch_size=1, prefill_budget_tokens=8)
@@ -576,3 +611,68 @@ def test_gpt_neox_rotary_embedding_resolution_is_version_tolerant() -> None:
         rotary_emb = None
 
     assert HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer()) is sentinel
+
+
+def test_llama_direct_decode_uses_paged_attention_and_writes_kv(monkeypatch) -> None:
+    """The Llama direct path must execute its real layer boundary and persist new KV."""
+
+    class FakeRotary:
+        def __call__(self, value, position_ids):
+            return torch.zeros_like(value), torch.zeros_like(value)
+
+    class FakeAttention(torch.nn.Module):
+        num_heads = 2
+        num_key_value_heads = 1
+        head_dim = 2
+
+        def __init__(self):
+            super().__init__()
+            self.q_proj = torch.nn.Linear(4, 4, bias=False)
+            self.k_proj = torch.nn.Linear(4, 2, bias=False)
+            self.v_proj = torch.nn.Linear(4, 2, bias=False)
+            self.o_proj = torch.nn.Linear(4, 4, bias=False)
+            self.rotary_emb = FakeRotary()
+
+    class FakeLayer(torch.nn.Module):
+        use_parallel_residual = False
+
+        def __init__(self):
+            super().__init__()
+            self.self_attn = FakeAttention()
+            self.input_layernorm = torch.nn.Identity()
+            self.post_attention_layernorm = torch.nn.Identity()
+            self.mlp = torch.nn.Identity()
+
+    transformer = SimpleNamespace(
+        embed_tokens=torch.nn.Embedding(8, 4),
+        layers=torch.nn.ModuleList([FakeLayer()]),
+        norm=torch.nn.Identity(),
+    )
+    hf_model = SimpleNamespace(
+        model=transformer,
+        lm_head=torch.nn.Linear(4, 8, bias=False),
+    )
+    wrapper = SimpleNamespace(model=hf_model, device="cpu")
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    cache.allocate_sequence("llama", reserved_tokens=1)
+    cache.append_tokens("llama", 1)
+    backend = HuggingFaceBackend(wrapper, cache, use_direct_llama=True)
+    captured = {}
+
+    def fake_paged_attention(query, key_blocks, value_blocks, lengths, block_size, **kwargs):
+        captured["block_size"] = block_size
+        captured["lengths"] = lengths
+        return torch.zeros_like(query)
+
+    monkeypatch.setattr(backend_module, "paged_decode_attention", fake_paged_attention)
+    monkeypatch.setattr(
+        backend_module,
+        "apply_llama_rotary_pos_emb",
+        lambda query, key, cos, sin: (query, key),
+    )
+
+    result = backend.decode((ModelBatchItem("llama", (1,), cache.get_block_table("llama"), 1),))
+
+    assert result["llama"] in range(8)
+    assert captured == {"block_size": 4, "lengths": (0,)}
+    assert cache.read("llama", 0, 1)[0].shape == (1, 1, 2)

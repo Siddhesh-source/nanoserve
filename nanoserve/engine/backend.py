@@ -198,10 +198,11 @@ class HuggingFaceBackend:
         """Return whether the wrapped model exposes the Llama internals we use."""
 
         model = getattr(self.model, "model", None)
+        transformer = getattr(model, "model", model)
         return (
-            hasattr(model, "layers")
-            and hasattr(model, "embed_tokens")
-            and hasattr(self.model.model, "lm_head")
+            hasattr(transformer, "layers")
+            and hasattr(transformer, "embed_tokens")
+            and hasattr(model, "lm_head")
         )
 
     @staticmethod
