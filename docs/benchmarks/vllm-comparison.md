@@ -39,6 +39,21 @@ The exact vLLM release, CUDA version, GPU, driver, and model revision must be
 recorded with the generated JSON before interpreting a gap. The script writes
 CSV, JSON, and a throughput PNG with the same stem.
 
+## Failure diagnostics
+
+Each isolated backend child prints a `NANOSERVE_BENCHMARK_RUNTIME` JSON line to
+stderr before loading the model. It contains only non-secret environment facts:
+Python executable/version, platform, Torch/Transformers/vLLM versions, CUDA
+availability, GPU name, and workload parameters. If a child exits unsuccessfully,
+the parent preserves that runtime line, the full child traceback, stdout, stderr,
+exit status, and command. This makes dependency, CUDA, model-loading, and
+benchmark-code failures distinguishable from a queue or allocation failure.
+
+The parent bounds captured diagnostics at 12,000 characters and keeps the tail
+when a dependency emits excessive output. This prevents a failed run from
+flooding notebook logs while retaining the exception that identifies the root
+cause.
+
 ## Metrics and limitations
 
 NanoServe reports scheduler event p95 TTFT, p95 inter-token latency, generated

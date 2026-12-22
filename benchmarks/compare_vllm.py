@@ -31,6 +31,7 @@ PROMPTS = (
     "Describe three practical ways to debug a Python GPU service.",
     "Why does a transformer inference engine need a key value cache?",
 )
+_MAX_CHILD_DIAGNOSTIC_CHARS = 12_000
 
 
 def _parse_ints(value: str) -> Tuple[int, ...]:
@@ -47,6 +48,48 @@ def _version(name: str) -> str:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
         return "not-installed"
+
+
+def _runtime_diagnostics(backend: str, model: str, args: argparse.Namespace) -> Dict[str, Any]:
+    """Return non-secret runtime facts needed to diagnose a child process."""
+    cuda_available = torch.cuda.is_available()
+    return {
+        "backend": backend,
+        "model": model,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "executable": sys.executable,
+        "torch": _version("torch"),
+        "transformers": _version("transformers"),
+        "vllm": _version("vllm"),
+        "cuda_available": cuda_available,
+        "cuda_runtime": torch.version.cuda,
+        "gpu": torch.cuda.get_device_name(0) if cuda_available else "unavailable",
+        "concurrencies": args.concurrencies,
+        "max_new_tokens": args.max_new_tokens,
+        "warmups": args.warmups,
+        "repetitions": args.repetitions,
+        "gpu_memory_utilization": args.gpu_memory_utilization,
+    }
+
+
+def _child_failure_detail(
+    backend: str, command: Sequence[str], exc: subprocess.CalledProcessError
+) -> str:
+    """Format a child failure without hiding the traceback that explains it."""
+    stdout = (exc.stdout or exc.output or "").strip()
+    stderr = (exc.stderr or "").strip()
+    combined = "\n".join(part for part in (stderr, stdout) if part)
+    if not combined:
+        combined = "<child process produced no stdout or stderr>"
+    if len(combined) > _MAX_CHILD_DIAGNOSTIC_CHARS:
+        combined = combined[-_MAX_CHILD_DIAGNOSTIC_CHARS:]
+        combined = "[diagnostic output truncated to the last 12,000 characters]\n" + combined
+    return (
+        f"{backend} backend failed with exit status {exc.returncode}.\n"
+        f"Command: {' '.join(command)}\n"
+        f"Child output:\n{combined}"
+    )
 
 
 def _prompts(concurrency: int) -> List[str]:
@@ -256,6 +299,12 @@ def _write_chart(rows: Sequence[Dict[str, Any]], output: Path) -> None:
 
 def _child(args: argparse.Namespace) -> None:
     """Execute one backend in an isolated process and write child JSON."""
+    print(
+        "NANOSERVE_BENCHMARK_RUNTIME "
+        + json.dumps(_runtime_diagnostics(args.backend, args.model, args), sort_keys=True),
+        file=sys.stderr,
+        flush=True,
+    )
     concurrencies = _parse_ints(args.concurrencies)
     if args.backend == "nanoserve":
         rows = _run_nanoserve(
@@ -306,24 +355,17 @@ def run(args: argparse.Namespace) -> Path:
             str(child_output),
         ]
         try:
+            child_env = os.environ.copy()
+            child_env["PYTHONUNBUFFERED"] = "1"
             subprocess.run(
                 command,
                 check=True,
-                env=os.environ.copy(),
+                env=child_env,
                 capture_output=True,
                 text=True,
             )
         except subprocess.CalledProcessError as exc:
-            output_lines = (exc.stderr or exc.stdout or "").strip().splitlines()
-            detail = next(
-                (
-                    line
-                    for line in reversed(output_lines)
-                    if line.startswith("RuntimeError:") or line.startswith("ModuleNotFoundError:")
-                ),
-                f"process exited with status {exc.returncode}",
-            )
-            raise RuntimeError(f"{backend} backend failed: {detail}") from exc
+            raise RuntimeError(_child_failure_detail(backend, command, exc)) from exc
         rows.extend(json.loads(child_output.read_text(encoding="utf-8")))
         child_output.unlink()
     metadata = {
