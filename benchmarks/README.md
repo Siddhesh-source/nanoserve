@@ -215,9 +215,14 @@ python benchmarks/compare_vllm.py
   explicit comparison; the generic path remains the default.
 
 ### 8. vLLM Comparison (`compare_vllm.py`)
-- Head-to-head on same GPU
-- Same model, batch size, sequence length
-- Gap analysis
+- Runs NanoServe and optional vLLM in isolated child processes.
+- Uses the same deterministic prompt set, dtype, output limit, concurrency, and
+  repetitions for both backends.
+- Writes raw CSV, JSON summary, and throughput chart.
+- NanoServe reports scheduler TTFT/inter-token latency and paged-cache cleanup.
+- vLLM offline generation reports completed-output throughput; TTFT is left
+  null because the offline API does not expose token arrival timestamps.
+- vLLM is intentionally not a core dependency and must run in Linux CUDA.
 
 ## Results
 
