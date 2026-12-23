@@ -53,3 +53,10 @@ class InferenceBackend(Protocol):
 
     def release(self, request_id: str) -> None:
         """Release model-side state for a terminal request."""
+
+    @property
+    def retains_model_past(self) -> bool:
+        """Return whether admitted requests retain a model-side KV mirror."""
+
+    def retained_model_past_bytes_for_tokens(self, token_count: int) -> int:
+        """Estimate retained model KV bytes for a sequence length."""

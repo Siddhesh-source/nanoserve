@@ -72,6 +72,35 @@ class HuggingFaceBackend:
 
         return len(self._model_past)
 
+    @property
+    def retains_model_past(self) -> bool:
+        """Return whether this backend keeps a model-side KV mirror per request."""
+
+        return self.reuse_model_past
+
+    def retained_model_past_bytes_for_tokens(self, token_count: int) -> int:
+        """Estimate model-side KV bytes for a retained sequence length.
+
+        The estimate uses the authoritative cache dimensions and dtype because
+        the retained legacy KV tensors use the same model output dimensions.
+        """
+
+        if token_count < 0:
+            raise ValueError("token_count must be non-negative")
+        config = self.cache.config
+        try:
+            model_dtype = next(self.model.model.parameters()).dtype
+        except (AttributeError, StopIteration):
+            model_dtype = config.dtype
+        bytes_per_token = (
+            config.num_layers
+            * config.num_kv_heads
+            * config.head_dim
+            * 2
+            * torch.empty((), dtype=model_dtype).element_size()
+        )
+        return token_count * bytes_per_token
+
     @torch.no_grad()
     def prefill(self, batch: Tuple[ModelBatchItem, ...]) -> None:
         """Run prompt chunks and persist their K/V tensors in the paged cache."""

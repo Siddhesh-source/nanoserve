@@ -28,6 +28,7 @@ numbers do not prove.
 | Quantized optimization gate | Stage attribution and rejected decode optimizations | RTX 3050 synchronized stage profile plus direct decode and weight-cache comparisons | [Quantized optimization gate](benchmarks/quantization-optimization-gate.md) |
 | vLLM comparison | Isolated NanoServe versus vLLM workload harness | Same TinyLlama prompts, dtype, output limit, concurrency, repetitions, CSV/JSON/chart | [vLLM comparison](benchmarks/vllm-comparison.md) |
 | Retained model KV capacity | Long-context duplicate-KV footprint and serving trade-off | TinyLlama, RTX 3050, 128-token prompts, 32-token output, 1/4/16/32 concurrency | [Retained KV capacity](benchmarks/retained-kv-capacity.md) |
+| Retained KV admission pressure | Fixed retained-past reservation versus unbounded admission | TinyLlama scheduler path, budget ledger, waiting pressure, cleanup, CPU smoke and GPU-ready command | [Retained KV admission](benchmarks/retained-kv-admission.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
 | Scheduler speculative decoding | Normal versus legacy/direct scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle, cache, and commit-path metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 
@@ -73,6 +74,12 @@ python -m benchmarks.quantization --device cuda \
 python -m benchmarks.quantization_serving_stress \
   --warmups 1 --repetitions 3 --concurrencies 4,16 \
   --max-new-tokens 8 --output results/quantization_serving_stress.csv
+
+# Fixed-budget retained model-KV admission (RTX 3050)
+python -m benchmarks.retained_kv_admission \
+  --device cuda --prompt-tokens 128 --max-new-tokens 32 \
+  --concurrencies 1,4,16,32 --budget-slots 4 \
+  --warmups 1 --repetitions 3 --output results/retained_kv_admission
 ```
 
 ## Interpretation rule

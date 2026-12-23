@@ -107,6 +107,15 @@ class FakeSpeculativeBackend(FakeBackend):
         return None
 
 
+class RetainedBudgetBackend(FakeBackend):
+    """Backend double exposing a deterministic retained-KV estimate."""
+
+    retains_model_past = True
+
+    def retained_model_past_bytes_for_tokens(self, token_count):
+        return token_count * 10
+
+
 class FakeCausalLM:
     """Minimal cache-producing model for the Hugging Face adapter contract."""
 
@@ -442,6 +451,91 @@ def test_capacity_blocks_admission_without_corrupting_waiting_queue() -> None:
     assert scheduler.get_request(second)["phase"] == RequestPhase.WAITING.value
 
 
+def test_retained_model_past_budget_blocks_and_releases_fifo_admission() -> None:
+    """Model-side reservations constrain admission and release on completion."""
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(16, 4, 1, 1, 2)),
+        max_batch_size=2,
+        prefill_budget_tokens=8,
+        max_retained_model_past_bytes=50,
+    )
+    first = scheduler.submit((1, 2), 2, request_id="first")
+    second = scheduler.submit((3, 4), 2, request_id="second")
+    backend = RetainedBudgetBackend()
+
+    result = scheduler.step(backend)
+
+    assert result.admitted == (first,)
+    assert scheduler.waiting_count == 1
+    assert scheduler.metrics()["reserved_retained_model_past_bytes"] == 40
+
+    scheduler.step(backend)
+    next_result = scheduler.step(backend)
+
+    assert next_result.admitted == (second,)
+    assert scheduler.metrics()["reserved_retained_model_past_bytes"] == 40
+
+
+def test_retained_model_past_budget_releases_on_cancel() -> None:
+    """Cancellation must release the model-side reservation as well as blocks."""
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(8, 4, 1, 1, 2)),
+        max_batch_size=1,
+        max_retained_model_past_bytes=50,
+    )
+    request_id = scheduler.submit((1, 2), 2, request_id="cancel")
+    scheduler.step(RetainedBudgetBackend())
+
+    scheduler.cancel(request_id)
+
+    assert scheduler.metrics()["reserved_retained_model_past_bytes"] == 0
+    assert scheduler.cache.allocated_blocks == 0
+
+
+def test_retained_model_past_budget_releases_on_backend_failure() -> None:
+    """A failed model step must not strand a retained-past reservation."""
+
+    class FailingRetainedBackend(RetainedBudgetBackend):
+        def decode(self, batch):
+            raise RuntimeError("retained backend failure")
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(8, 4, 1, 1, 2)),
+        max_batch_size=1,
+        max_retained_model_past_bytes=50,
+    )
+    request_id = scheduler.submit((1, 2), 2, request_id="failure")
+
+    with pytest.raises(RuntimeError, match="retained backend failure"):
+        scheduler.step(FailingRetainedBackend())
+
+    assert scheduler.get_request(request_id)["phase"] == RequestPhase.FAILED.value
+    assert scheduler.metrics()["reserved_retained_model_past_bytes"] == 0
+    assert scheduler.cache.allocated_blocks == 0
+
+
+def test_retained_budget_requires_estimator_for_retaining_backend() -> None:
+    """A retaining backend without an estimate cannot silently bypass the budget."""
+
+    class MissingEstimateBackend(FakeBackend):
+        retains_model_past = True
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(8, 4, 1, 1, 2)),
+        max_batch_size=1,
+        max_retained_model_past_bytes=50,
+    )
+    scheduler.submit((1,), 1, request_id="missing-estimate")
+
+    with pytest.raises(TypeError, match="must estimate retained model past"):
+        scheduler.step(MissingEstimateBackend())
+
+    assert scheduler.waiting_count == 1
+    assert scheduler.cache.allocated_blocks == 0
+
+
 def test_cancel_releases_running_request_cache() -> None:
     scheduler = make_scheduler()
     request_id = scheduler.submit((1, 2), 2, request_id="request")
@@ -558,6 +652,8 @@ def test_backend_reports_retained_model_past_bytes_and_request_count() -> None:
 
     assert backend.retained_model_past_requests == 1
     assert backend.retained_model_past_bytes == 2 * 1 * 2 * 2 * 4
+    assert backend.retains_model_past is True
+    assert backend.retained_model_past_bytes_for_tokens(3) == 3 * 1 * 1 * 2 * 2 * 4
     backend.release("request")
     assert backend.retained_model_past_requests == 0
     assert backend.retained_model_past_bytes == 0

@@ -55,6 +55,7 @@ class PrefillDecodeScheduler:
         adaptive_short_threshold: Optional[int] = None,
         adaptive_slo_wait_steps: int = 1,
         adaptive_slo_max_concurrency: int = 16,
+        max_retained_model_past_bytes: Optional[int] = None,
     ) -> None:
         if max_batch_size <= 0:
             raise ValueError("max_batch_size must be positive")
@@ -74,6 +75,8 @@ class PrefillDecodeScheduler:
             raise ValueError("adaptive_slo_wait_steps must be non-negative")
         if adaptive_slo_max_concurrency <= 0:
             raise ValueError("adaptive_slo_max_concurrency must be positive")
+        if max_retained_model_past_bytes is not None and max_retained_model_past_bytes <= 0:
+            raise ValueError("max_retained_model_past_bytes must be positive when provided")
         self.cache = cache
         self.max_batch_size = max_batch_size
         self.prefill_budget_tokens = prefill_budget_tokens
@@ -83,6 +86,7 @@ class PrefillDecodeScheduler:
         self.adaptive_short_threshold = adaptive_short_threshold
         self.adaptive_slo_wait_steps = adaptive_slo_wait_steps
         self.adaptive_slo_max_concurrency = adaptive_slo_max_concurrency
+        self.max_retained_model_past_bytes = max_retained_model_past_bytes
         self._waiting: List[_Request] = []
         self._running: Dict[str, _Request] = {}
         self._terminal: Dict[str, _Request] = {}
@@ -98,6 +102,7 @@ class PrefillDecodeScheduler:
         self._prefill_cursor: Optional[str] = None
         self._prefill_chunks = 0
         self._slo_isolation_steps = 0
+        self._retained_model_past_reservations: Dict[str, int] = {}
 
     def submit(
         self,
@@ -261,6 +266,16 @@ class PrefillDecodeScheduler:
             "p95_prefill_wait_steps": self._percentile(
                 [float(request.prefill_wait_steps) for request in terminal], 0.95
             ),
+            "retained_model_past_budget_bytes": float(self.max_retained_model_past_bytes or 0),
+            "reserved_retained_model_past_bytes": float(
+                sum(self._retained_model_past_reservations.values())
+            ),
+            "retained_model_past_budget_utilization": (
+                sum(self._retained_model_past_reservations.values())
+                / self.max_retained_model_past_bytes
+                if self.max_retained_model_past_bytes
+                else 0.0
+            ),
         }
 
     def event_records(self) -> List[Dict[str, object]]:
@@ -293,6 +308,14 @@ class PrefillDecodeScheduler:
             if len(self._running) >= self.max_batch_size:
                 remaining.append(request)
                 continue
+            retained_reservation = self._retained_model_past_reservation(request)
+            if (
+                self.max_retained_model_past_bytes is not None
+                and sum(self._retained_model_past_reservations.values()) + retained_reservation
+                > self.max_retained_model_past_bytes
+            ):
+                remaining.append(request)
+                continue
             try:
                 prefix_length = self.cache.match_prefix(request.prompt_tokens)
                 self.cache.allocate_sequence(
@@ -308,6 +331,8 @@ class PrefillDecodeScheduler:
             request.prefill_position = prefix_length
             request.started_at = perf_counter()
             self._running[request.request_id] = request
+            if retained_reservation:
+                self._retained_model_past_reservations[request.request_id] = retained_reservation
             admitted.append(request.request_id)
             if request.prefill_position == len(request.prompt_tokens):
                 request.phase = RequestPhase.DECODE
@@ -589,9 +614,27 @@ class PrefillDecodeScheduler:
             self._release_backend_state(request_id)
 
     def _release_backend_state(self, request_id: str) -> None:
+        self._retained_model_past_reservations.pop(request_id, None)
         release = getattr(self._backend, "release", None)
         if release is not None:
             release(request_id)
+
+    def _retained_model_past_reservation(self, request: _Request) -> int:
+        """Return a worst-case model KV reservation for an admitted request."""
+
+        if self.max_retained_model_past_bytes is None:
+            return 0
+        if not getattr(self._backend, "retains_model_past", False):
+            return 0
+        estimate = getattr(self._backend, "retained_model_past_bytes_for_tokens", None)
+        if estimate is None:
+            raise TypeError(
+                "backend must estimate retained model past when its budget is configured"
+            )
+        reservation = estimate(len(request.prompt_tokens) + request.max_new_tokens)
+        if not isinstance(reservation, int) or reservation < 0:
+            raise TypeError("backend retained model past estimate must be a non-negative integer")
+        return reservation
 
     def _batch_item(self, request: _Request, token_ids: Tuple[int, ...]) -> ModelBatchItem:
         return ModelBatchItem(
