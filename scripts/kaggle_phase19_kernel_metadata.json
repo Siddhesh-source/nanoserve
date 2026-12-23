@@ -1,0 +1,12 @@
+{
+  "id": "isiddhesh3011/nanoserve-phase-19-vllm-metric",
+  "title": "NanoServe Phase 19 vLLM metric",
+  "code_file": "kaggle_vllm_comparison.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "keywords": ["gpu", "vllm", "benchmark"]
+}
