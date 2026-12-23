@@ -105,6 +105,7 @@ class _RequestState:
     model_name: str
     prompt_tokens: Tuple[int, ...]
     max_tokens: int
+    namespace: str
     sampler: Sampler
     events: asyncio.Queue[_StreamEvent]
     emitted_tokens: int = 0
@@ -125,7 +126,10 @@ class InferenceService:
         cache_blocks: int = 1024,
         block_size: int = 16,
         prefill_budget_tokens: int = 512,
+        default_namespace: str = "default",
     ) -> None:
+        if not isinstance(default_namespace, str) or not default_namespace.strip():
+            raise ValueError("default_namespace must be a non-empty string")
         config = model.config
         num_kv_heads = getattr(config, "num_key_value_heads", config.num_attention_heads)
         cache = PagedKVCache(
@@ -141,6 +145,7 @@ class InferenceService:
         )
         self.model = model
         self.model_name = model_name
+        self.default_namespace = default_namespace
         self.scheduler = PrefillDecodeScheduler(
             cache, max_batch_size=max_batch_size, prefill_budget_tokens=prefill_budget_tokens
         )
@@ -175,6 +180,7 @@ class InferenceService:
         prompt_tokens: Tuple[int, ...],
         max_tokens: int,
         sampler: Sampler,
+        namespace: Optional[str] = None,
     ) -> _RequestState:
         """Queue one request for continuous-batched inference."""
 
@@ -187,11 +193,16 @@ class InferenceService:
                 "context_length_exceeded",
             )
         request_id = f"chatcmpl-{secrets.token_hex(12)}"
+        resolved_namespace = self.default_namespace if namespace is None else namespace
+        if not isinstance(resolved_namespace, str) or not resolved_namespace.strip():
+            raise APIError("The cache namespace must be a non-empty string", 400)
+        resolved_namespace = resolved_namespace.strip()
         state = _RequestState(
             request_id=request_id,
             model_name=self.model_name,
             prompt_tokens=prompt_tokens,
             max_tokens=max_tokens,
+            namespace=resolved_namespace,
             sampler=sampler,
             events=asyncio.Queue(),
         )
@@ -247,6 +258,7 @@ class InferenceService:
                 state.max_tokens,
                 request_id=state.request_id,
                 sampler=state.sampler,
+                namespace=state.namespace,
             )
         except Exception as exc:
             state.terminal = True
@@ -472,7 +484,10 @@ def create_app(
             raise APIError(f"The model `{payload.model}` does not exist", 404, "model_not_found")
         prompt_tokens = _messages_to_tokens(service.model, payload.messages)
         state = await service.submit(
-            prompt_tokens, payload.generation_limit, _sampler_for_request(payload)
+            prompt_tokens,
+            payload.generation_limit,
+            _sampler_for_request(payload),
+            namespace=payload.user,
         )
         created = int(time.time())
 

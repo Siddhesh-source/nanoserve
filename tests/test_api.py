@@ -107,6 +107,38 @@ async def test_official_async_openai_client_receives_chat_completion() -> None:
 
 
 @pytest.mark.asyncio
+async def test_chat_user_is_forwarded_as_cache_namespace() -> None:
+    """The API's explicit user field selects the scheduler cache namespace."""
+
+    app = make_app()
+    service = app.state.service
+    observed = {}
+    original_submit = service.submit
+
+    async def capture_submit(*args, **kwargs):
+        observed["namespace"] = kwargs.get("namespace")
+        return await original_submit(*args, **kwargs)
+
+    service.submit = capture_submit
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as http:
+            response = await http.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer secret"},
+                json={
+                    "model": "fake-model",
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "max_tokens": 1,
+                    "user": "tenant-a",
+                },
+            )
+
+    assert response.status_code == 200
+    assert observed["namespace"] == "tenant-a"
+
+
+@pytest.mark.asyncio
 async def test_official_async_openai_client_receives_sse_stream() -> None:
     app = make_app()
     async with app.router.lifespan_context(app):
@@ -273,6 +305,20 @@ async def test_service_submit_when_stopped_is_explicitly_unavailable() -> None:
     assert raised.value.status_code == 503
     assert service.scheduler.waiting_count == 0
     assert service.scheduler.running_count == 0
+
+
+@pytest.mark.asyncio
+async def test_service_preserves_request_cache_namespace() -> None:
+    """Service request state carries the caller-selected cache namespace."""
+
+    service = make_app().state.service
+    await service.start()
+    state = await service.submit((1, 2), 1, service.backend.sampler, namespace="tenant-a")
+
+    assert state.namespace == "tenant-a"
+    service._admit(state)
+    assert service.scheduler.get_request(state.request_id)["namespace"] == "tenant-a"
+    await service.stop()
 
 
 @pytest.mark.asyncio

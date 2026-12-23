@@ -167,6 +167,37 @@ def test_prefix_cache_reuses_longest_complete_block_prefix(cache: PagedKVCache) 
     assert cache.prefix_hit_tokens == 12
 
 
+def test_prefix_cache_isolated_by_namespace(cache: PagedKVCache) -> None:
+    """Identical token prefixes do not cross namespace boundaries."""
+
+    prefix = (1, 2, 3, 4)
+    cache.allocate_sequence("tenant-a-seed", num_tokens=4, namespace="tenant-a")
+    cache.register_prefix("tenant-a-seed", prefix, namespace="tenant-a")
+    cache.release_sequence("tenant-a-seed")
+
+    assert cache.match_prefix(prefix, namespace="tenant-a") == 4
+    assert cache.match_prefix(prefix, namespace="tenant-b") == 0
+    assert cache.match_prefix(prefix) == 0
+
+
+def test_prefix_cache_rejects_empty_namespace(cache: PagedKVCache) -> None:
+    """Namespace validation prevents accidental fallback to shared state."""
+
+    with pytest.raises(ValueError, match="namespace"):
+        cache.match_prefix((1, 2, 3, 4), namespace="")
+    with pytest.raises(ValueError, match="namespace"):
+        cache.allocate_sequence("request", reserved_tokens=4, namespace=" ")
+
+
+def test_prefix_registration_cannot_move_sequence_between_namespaces(cache: PagedKVCache) -> None:
+    """A live sequence cannot publish its blocks under another namespace."""
+
+    cache.allocate_sequence("request", num_tokens=4, namespace="tenant-a")
+
+    with pytest.raises(ValueError, match="does not match"):
+        cache.register_prefix("request", (1, 2, 3, 4), namespace="tenant-b")
+
+
 def test_prefix_cache_evicts_lru_entries_under_capacity_pressure() -> None:
     """Reusable entries may be dropped, but live sequence ownership remains explicit."""
 
