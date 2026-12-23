@@ -55,6 +55,23 @@ class HuggingFaceBackend:
 
         return self.draft_model is not None
 
+    @property
+    def retained_model_past_bytes(self) -> int:
+        """Return bytes occupied by the retained per-request model KV mirror."""
+
+        return sum(
+            tensor.numel() * tensor.element_size()
+            for past in self._model_past.values()
+            for keys, values in past
+            for tensor in (keys, values)
+        )
+
+    @property
+    def retained_model_past_requests(self) -> int:
+        """Return the number of requests with retained model KV state."""
+
+        return len(self._model_past)
+
     @torch.no_grad()
     def prefill(self, batch: Tuple[ModelBatchItem, ...]) -> None:
         """Run prompt chunks and persist their K/V tensors in the paged cache."""

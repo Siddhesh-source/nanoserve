@@ -547,6 +547,22 @@ def test_backend_reuses_model_past_and_releases_the_duplicate_state(
     assert "request" not in backend._model_past
 
 
+def test_backend_reports_retained_model_past_bytes_and_request_count() -> None:
+    """Capacity instrumentation reflects retained tensors and release cleanup."""
+
+    cache = PagedKVCache(KVCacheConfig(8, 4, 1, 1, 2, dtype=torch.float32))
+    cache.allocate_sequence("request", reserved_tokens=4)
+    cache.append_tokens("request", 2)
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache, reuse_model_past=True)
+    backend.prefill((ModelBatchItem("request", (1, 2), cache.get_block_table("request"), 0),))
+
+    assert backend.retained_model_past_requests == 1
+    assert backend.retained_model_past_bytes == 2 * 1 * 2 * 2 * 4
+    backend.release("request")
+    assert backend.retained_model_past_requests == 0
+    assert backend.retained_model_past_bytes == 0
+
+
 def test_hugging_face_scheduler_commits_speculative_tokens() -> None:
     """Real prefill, verification, paged-KV commit, and completion stay aligned."""
 

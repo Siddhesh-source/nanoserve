@@ -27,6 +27,7 @@ numbers do not prove.
 | Quantized serving stress | Staggered arrivals, mid-generation cancellation, long-output control, and cleanup | TinyLlama RTX 3050 at concurrency 4/16 across four backends | [Quantized serving stress](benchmarks/quantization-serving-stress.md) |
 | Quantized optimization gate | Stage attribution and rejected decode optimizations | RTX 3050 synchronized stage profile plus direct decode and weight-cache comparisons | [Quantized optimization gate](benchmarks/quantization-optimization-gate.md) |
 | vLLM comparison | Isolated NanoServe versus vLLM workload harness | Same TinyLlama prompts, dtype, output limit, concurrency, repetitions, CSV/JSON/chart | [vLLM comparison](benchmarks/vllm-comparison.md) |
+| Retained model KV capacity | Long-context duplicate-KV footprint and serving trade-off | TinyLlama, RTX 3050, 128-token prompts, 32-token output, 1/4/16/32 concurrency | [Retained KV capacity](benchmarks/retained-kv-capacity.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
 | Scheduler speculative decoding | Normal versus legacy/direct scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle, cache, and commit-path metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 
