@@ -3,7 +3,8 @@
 ## Question
 
 Can the scheduler prevent retained model-KV reservations from exceeding a
-fixed budget while preserving request ordering and lifecycle cleanup?
+fixed budget while preserving request progress and lifecycle cleanup, and can
+incremental reservations use less reserved capacity than worst-case admission?
 
 ## Workload and method
 
@@ -14,9 +15,13 @@ has no retained-past budget. The fixed-budget mode reserves the worst-case KV
 bytes for one request and leaves additional requests waiting until a completed
 request releases its reservation.
 
-The reservation is separate from the authoritative paged KV cache. It is a
-conservative admission reservation, not a measurement of currently materialized
-model past. The scheduler still enforces paged-cache capacity independently.
+The reservation is separate from the authoritative paged KV cache. The
+`worst_case` policy reserves the full prompt plus maximum output. The
+`incremental` policy reserves prompt KV plus one decode step, grows the
+reservation before decode, and can evict an idle retained mirror while keeping
+the request's authoritative paged KV. The evicted request reconstructs its
+mirror when it is scheduled again. The scheduler still enforces paged-cache
+capacity independently.
 
 Command for the local RTX 3050:
 
@@ -47,27 +52,34 @@ cleanup. It is not GPU performance evidence.
 | 1 | Unbounded | 1.06 | 0 | 0 | 811,008 | 2,981.3 | pass |
 | 1 | Fixed budget | 2.34 | 0 | 901,120 | 811,008 | 971.3 | pass |
 | 4 | Unbounded | 5.49 | 0 | 0 | 3,244,032 | 1,589.8 | pass |
-| 4 | Fixed budget | 3.39 | 3 | 901,120 | 856,064 | 3,937.4 | pass |
+| 4 | Worst-case budget | 3.44 | 2 | 901,120 | 720,896 | 2,074.2 | pass |
+| 4 | Incremental budget | 3.71 | 2 | 811,008 | 720,896 | 1,903.1 | pass |
 
-The fixed budget admitted only one of four requests at a time and kept the
-other three in the waiting queue. All four requests eventually completed, and
-both the paged cache and retained model state were released. The single-request
-throughput and latency differences are timing noise from one CPU repetition;
-they are not an optimization claim.
+The incremental smoke used an 8-token prompt, 2-token output limit, and a
+two-request budget so that the policy difference was observable. It evicted an
+idle retained mirror and reconstructed from paged KV later; all four requests
+completed and cleanup passed. The JSON artifact also records the exact
+`retained_model_past_evictions` count.
+
+The fixed budget admitted only the capacity supported by the budget and kept
+the remaining requests waiting. Incremental mode used 811,008 peak reserved
+bytes versus 901,120 for worst-case mode in the smoke matrix, while keeping all
+four requests progressing and cleaning up correctly. These are one-repetition
+CPU measurements and are not GPU performance claims.
 
 ## Interpretation and limits
 
-The phase closes the admission-safety gap: the scheduler now has an explicit,
-inspectable reservation ledger for retained model past. The budget is opt-in,
-and backends that do not retain model past are unchanged. A retaining backend
-without an estimator fails closed instead of silently bypassing the budget.
+The phase closes the admission-safety gap while adding a bounded utilization
+option. The scheduler has an explicit, inspectable reservation ledger for
+retained model past. The budget is opt-in, and backends that do not retain model
+past are unchanged. A retaining backend without an estimator or live eviction
+support fails closed instead of silently bypassing the budget.
 
 The CPU smoke run does not establish a throughput target, GPU memory limit, or
 RTX 3050 serving result. Run the GPU command above before making a performance
-claim. The current policy is intentionally conservative because it reserves
-the request's full prompt plus maximum output length even when a request may
-finish earlier. A future phase can evaluate adaptive reservations or spillover,
-but those changes require separate correctness and memory-safety evidence.
+claim. Incremental mode trades retained-mirror residency for reconstruction
+work when it evicts an idle mirror. Speculative decoding remains on worst-case
+reservations until multi-token commit accounting receives a separate gate.
 
 Artifacts from the smoke run: `results/retained_kv_admission_cpu.csv`,
 `results/retained_kv_admission_cpu.json`, and

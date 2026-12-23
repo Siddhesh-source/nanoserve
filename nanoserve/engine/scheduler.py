@@ -56,6 +56,7 @@ class PrefillDecodeScheduler:
         adaptive_slo_wait_steps: int = 1,
         adaptive_slo_max_concurrency: int = 16,
         max_retained_model_past_bytes: Optional[int] = None,
+        retained_model_past_reservation_policy: str = "worst_case",
     ) -> None:
         if max_batch_size <= 0:
             raise ValueError("max_batch_size must be positive")
@@ -77,6 +78,10 @@ class PrefillDecodeScheduler:
             raise ValueError("adaptive_slo_max_concurrency must be positive")
         if max_retained_model_past_bytes is not None and max_retained_model_past_bytes <= 0:
             raise ValueError("max_retained_model_past_bytes must be positive when provided")
+        if retained_model_past_reservation_policy not in {"worst_case", "incremental"}:
+            raise ValueError(
+                "retained_model_past_reservation_policy must be 'worst_case' or 'incremental'"
+            )
         self.cache = cache
         self.max_batch_size = max_batch_size
         self.prefill_budget_tokens = prefill_budget_tokens
@@ -87,6 +92,7 @@ class PrefillDecodeScheduler:
         self.adaptive_slo_wait_steps = adaptive_slo_wait_steps
         self.adaptive_slo_max_concurrency = adaptive_slo_max_concurrency
         self.max_retained_model_past_bytes = max_retained_model_past_bytes
+        self.retained_model_past_reservation_policy = retained_model_past_reservation_policy
         self._waiting: List[_Request] = []
         self._running: Dict[str, _Request] = {}
         self._terminal: Dict[str, _Request] = {}
@@ -308,7 +314,17 @@ class PrefillDecodeScheduler:
             if len(self._running) >= self.max_batch_size:
                 remaining.append(request)
                 continue
-            retained_reservation = self._retained_model_past_reservation(request)
+            retained_reservation = self._retained_model_past_reservation(
+                request, for_admission=True
+            )
+            if (
+                self.max_retained_model_past_bytes is not None
+                and self.retained_model_past_reservation_policy == "incremental"
+                and self._full_retained_model_past_reservation(request)
+                > self.max_retained_model_past_bytes
+            ):
+                remaining.append(request)
+                continue
             if (
                 self.max_retained_model_past_bytes is not None
                 and sum(self._retained_model_past_reservations.values()) + retained_reservation
@@ -473,6 +489,25 @@ class PrefillDecodeScheduler:
 
     def _run_decode(self, backend: InferenceBackend) -> List[str]:
         self._last_decode_count = 0
+        candidates = [
+            request
+            for request in self._running.values()
+            if request.phase is RequestPhase.DECODE and self.cache.can_append(request.request_id, 1)
+        ]
+        growth: Dict[str, int] = {}
+        reserved = sum(self._retained_model_past_reservations.values())
+        for request in candidates:
+            required = self._retained_model_past_reservation(request, for_admission=False)
+            increase = max(
+                0, required - self._retained_model_past_reservations.get(request.request_id, 0)
+            )
+            if (
+                self.max_retained_model_past_bytes is not None
+                and reserved + increase > self.max_retained_model_past_bytes
+            ):
+                continue
+            growth[request.request_id] = increase
+            reserved += increase
         batch = tuple(
             self._batch_item(
                 request,
@@ -484,9 +519,33 @@ class PrefillDecodeScheduler:
                     ),
                 ),
             )
-            for request in self._running.values()
-            if request.phase is RequestPhase.DECODE and self.cache.can_append(request.request_id, 1)
+            for request in candidates
+            if request.request_id in growth
         )
+        if (
+            not batch
+            and candidates
+            and self.retained_model_past_reservation_policy == "incremental"
+        ):
+            for request in candidates[1:]:
+                self._evict_retained_model_past(request.request_id)
+            first = candidates[0]
+            required = self._retained_model_past_reservation(first, for_admission=False)
+            increase = max(
+                0, required - self._retained_model_past_reservations.get(first.request_id, 0)
+            )
+            if (
+                self.max_retained_model_past_bytes is None
+                or sum(self._retained_model_past_reservations.values()) + increase
+                <= self.max_retained_model_past_bytes
+            ):
+                growth = {first.request_id: increase}
+                token = (
+                    first.generated_tokens[-1]
+                    if first.generated_tokens
+                    else first.prompt_tokens[-1]
+                )
+                batch = (self._batch_item(first, (token,)),)
         self._last_decode_count = len(batch)
         if not batch:
             return []
@@ -501,9 +560,10 @@ class PrefillDecodeScheduler:
             return self._run_speculative_decode(
                 backend, batch, speculative_decode, commit_speculative
             )
-        for item in batch:
-            self.cache.append_tokens(item.request_id, 1)
         try:
+            for item in batch:
+                self._grow_retained_model_past_reservation(item.request_id, growth[item.request_id])
+                self.cache.append_tokens(item.request_id, 1)
             next_tokens = backend.decode(batch)
             self._validate_decode_output(batch, next_tokens)
         except Exception:
@@ -619,7 +679,7 @@ class PrefillDecodeScheduler:
         if release is not None:
             release(request_id)
 
-    def _retained_model_past_reservation(self, request: _Request) -> int:
+    def _retained_model_past_reservation(self, request: _Request, for_admission: bool) -> int:
         """Return a worst-case model KV reservation for an admitted request."""
 
         if self.max_retained_model_past_bytes is None:
@@ -631,10 +691,62 @@ class PrefillDecodeScheduler:
             raise TypeError(
                 "backend must estimate retained model past when its budget is configured"
             )
-        reservation = estimate(len(request.prompt_tokens) + request.max_new_tokens)
+        if self.retained_model_past_reservation_policy == "incremental":
+            evict = getattr(self._backend, "evict_model_past", None)
+            if evict is None:
+                raise TypeError(
+                    "incremental retained model past requires live mirror eviction support"
+                )
+        if self._uses_worst_case_retained_reservation():
+            token_count = len(request.prompt_tokens) + request.max_new_tokens
+        elif for_admission:
+            token_count = len(request.prompt_tokens) + 1
+        else:
+            token_count = len(request.prompt_tokens) + len(request.generated_tokens) + 1
+        reservation = estimate(token_count)
         if not isinstance(reservation, int) or reservation < 0:
             raise TypeError("backend retained model past estimate must be a non-negative integer")
         return reservation
+
+    def _full_retained_model_past_reservation(self, request: _Request) -> int:
+        """Return the full request reservation used to prove incremental progress."""
+
+        if self.max_retained_model_past_bytes is None:
+            return 0
+        if not getattr(self._backend, "retains_model_past", False):
+            return 0
+        estimate = getattr(self._backend, "retained_model_past_bytes_for_tokens", None)
+        if estimate is None:
+            raise TypeError(
+                "backend must estimate retained model past when its budget is configured"
+            )
+        return estimate(len(request.prompt_tokens) + request.max_new_tokens)
+
+    def _uses_worst_case_retained_reservation(self) -> bool:
+        """Return whether the current backend requires a full-output reservation."""
+
+        if self.retained_model_past_reservation_policy == "worst_case":
+            return True
+        return self.speculative_tokens > 0 and bool(
+            getattr(self._backend, "speculative_available", False)
+        )
+
+    def _grow_retained_model_past_reservation(self, request_id: str, increase: int) -> None:
+        """Grow a live request's retained-past reservation before model execution."""
+
+        if increase:
+            self._retained_model_past_reservations[request_id] = (
+                self._retained_model_past_reservations.get(request_id, 0) + increase
+            )
+
+    def _evict_retained_model_past(self, request_id: str) -> None:
+        """Evict a live mirror while preserving the request's paged KV state."""
+
+        evict = getattr(self._backend, "evict_model_past", None)
+        if evict is None:
+            raise TypeError("backend must support retained model past eviction")
+        evict(request_id)
+        self._retained_model_past_reservations.pop(request_id, None)
 
     def _batch_item(self, request: _Request, token_ids: Tuple[int, ...]) -> ModelBatchItem:
         return ModelBatchItem(

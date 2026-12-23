@@ -112,8 +112,15 @@ class RetainedBudgetBackend(FakeBackend):
 
     retains_model_past = True
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.evicted = []
+
     def retained_model_past_bytes_for_tokens(self, token_count):
         return token_count * 10
+
+    def evict_model_past(self, request_id):
+        self.evicted.append(request_id)
 
 
 class FakeCausalLM:
@@ -536,6 +543,49 @@ def test_retained_budget_requires_estimator_for_retaining_backend() -> None:
     assert scheduler.cache.allocated_blocks == 0
 
 
+def test_incremental_retained_budget_evicts_idle_mirrors_without_deadlock() -> None:
+    """Incremental policy time-slices mirrors while preserving request progress."""
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(16, 4, 1, 1, 2)),
+        max_batch_size=2,
+        prefill_budget_tokens=8,
+        max_retained_model_past_bytes=60,
+        retained_model_past_reservation_policy="incremental",
+    )
+    first = scheduler.submit((1, 2), 4, request_id="first")
+    second = scheduler.submit((3, 4), 4, request_id="second")
+    backend = RetainedBudgetBackend()
+
+    for _ in range(8):
+        scheduler.step(backend)
+        if scheduler.running_count == 0 and scheduler.waiting_count == 0:
+            break
+
+    assert scheduler.get_request(first)["phase"] == RequestPhase.COMPLETED.value
+    assert scheduler.get_request(second)["phase"] == RequestPhase.COMPLETED.value
+    assert backend.evicted
+    assert scheduler.metrics()["reserved_retained_model_past_bytes"] == 0
+    assert scheduler.cache.allocated_blocks == 0
+
+
+def test_incremental_retained_budget_rejects_request_larger_than_budget() -> None:
+    """Incremental mode must not admit a request that can never finish safely."""
+
+    scheduler = PrefillDecodeScheduler(
+        PagedKVCache(KVCacheConfig(8, 4, 1, 1, 2)),
+        max_batch_size=1,
+        max_retained_model_past_bytes=30,
+        retained_model_past_reservation_policy="incremental",
+    )
+    request_id = scheduler.submit((1, 2), 2, request_id="too-large")
+
+    scheduler.step(RetainedBudgetBackend())
+
+    assert scheduler.get_request(request_id)["phase"] == RequestPhase.WAITING.value
+    assert scheduler.cache.allocated_blocks == 0
+
+
 def test_cancel_releases_running_request_cache() -> None:
     scheduler = make_scheduler()
     request_id = scheduler.submit((1, 2), 2, request_id="request")
@@ -657,6 +707,22 @@ def test_backend_reports_retained_model_past_bytes_and_request_count() -> None:
     backend.release("request")
     assert backend.retained_model_past_requests == 0
     assert backend.retained_model_past_bytes == 0
+
+
+def test_backend_evicts_retained_model_past_without_releasing_request() -> None:
+    """Live mirror eviction preserves backend ownership for later reconstruction."""
+
+    cache = PagedKVCache(KVCacheConfig(8, 4, 1, 1, 2, dtype=torch.float32))
+    cache.allocate_sequence("request", reserved_tokens=4)
+    cache.append_tokens("request", 2)
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache, reuse_model_past=True)
+    backend.prefill((ModelBatchItem("request", (1, 2), (), 0),))
+
+    backend.evict_model_past("request")
+
+    assert backend.retained_model_past_requests == 0
+    assert backend.retained_model_past_evictions == 1
+    assert cache.get_block_table("request")
 
 
 def test_hugging_face_scheduler_commits_speculative_tokens() -> None:
