@@ -25,6 +25,46 @@ def test_engine_public_exports_are_backed_by_modular_components() -> None:
     assert ModelBatchItem.__module__ == "nanoserve.engine.types"
 
 
+def test_backend_adapts_legacy_kv_tuples_to_transformers_cache() -> None:
+    """The backend keeps the legacy cache boundary while satisfying newer HF APIs."""
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache)
+    key = torch.zeros((1, 1, 2, 2))
+    value = torch.ones_like(key)
+
+    adapted = backend._as_model_cache(backend.model.model, ((key, value),))
+
+    assert hasattr(adapted, "get_seq_length")
+    legacy = backend._as_legacy_past(adapted)
+    assert torch.equal(legacy[0][0], key)
+    assert torch.equal(legacy[0][1], value)
+
+
+def test_backend_keeps_an_already_modern_cache_instance() -> None:
+    """Modern Transformers caches must pass through without reconstruction."""
+
+    class ModernCache:
+        def update(self, *args):
+            return args
+
+        def get_seq_length(self):
+            return 2
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache)
+    modern = ModernCache()
+
+    assert backend._as_model_cache(backend.model.model, modern) is modern
+
+
+def test_backend_rejects_unknown_cache_container() -> None:
+    """Unsupported cache containers fail at the adapter boundary."""
+
+    with pytest.raises(TypeError, match="supported cache container"):
+        HuggingFaceBackend._as_legacy_past(object())
+
+
 class FakeBackend:
     """Small backend that records batches and emits deterministic tokens."""
 

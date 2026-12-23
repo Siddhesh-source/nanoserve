@@ -20,6 +20,13 @@ the supported Transformers version in the runner is the smallest safe fix;
 rewriting the adapter for two cache APIs would expand the phase before the
 benchmark has valid baseline evidence.
 
+That install was not viable on Kaggle's Python 3.13.16 image because the
+required old `tokenizers` package had no compatible wheel and pip attempted a
+source build. The selected improvement is now a small backend adapter that
+converts legacy tuples to `DynamicCache` when available and leaves modern cache
+instances untouched. This keeps the project compatibility window intact while
+allowing a newer Kaggle base image.
+
 ## Implemented improvement
 
 `benchmarks/compare_vllm.py` now:
@@ -44,6 +51,6 @@ NanoServe-versus-vLLM measurement exists yet.
 
 ## Next experiment
 
-Pin `transformers==4.41.2` in the NanoServe-only Kaggle smoke runner, keep vLLM
-uninstalled during that smoke, and require exit code zero before submitting the
-full comparison matrix.
+Run the NanoServe-only Kaggle smoke against the base Transformers install, keep
+vLLM uninstalled during that smoke, and require exit code zero before submitting
+the full comparison matrix.

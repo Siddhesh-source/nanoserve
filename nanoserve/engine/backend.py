@@ -88,6 +88,7 @@ class HuggingFaceBackend:
         )
         past_by_request = self._past_batch_from_cache(batch, past_lengths)
         past_key_values, lengths = self._pad_past(past_by_request)
+        past_key_values = self._as_model_cache(self.model.model, past_key_values)
         max_length = max(lengths)
         input_ids = torch.tensor(
             [item.token_ids for item in batch],
@@ -204,6 +205,28 @@ class HuggingFaceBackend:
             and hasattr(transformer, "embed_tokens")
             and hasattr(model, "lm_head")
         )
+
+    @staticmethod
+    def _as_model_cache(model: Any, past_key_values: Any) -> Any:
+        """Adapt legacy KV tuples to the installed Transformers cache contract."""
+
+        if past_key_values is None or (
+            hasattr(past_key_values, "update") and hasattr(past_key_values, "get_seq_length")
+        ):
+            return past_key_values
+        try:
+            from transformers.cache_utils import DynamicCache
+        except ImportError:
+            return past_key_values
+        if hasattr(DynamicCache, "from_legacy_cache"):
+            return DynamicCache.from_legacy_cache(past_key_values)
+        try:
+            return DynamicCache(
+                ddp_cache_data=past_key_values,
+                config=getattr(model, "config", None),
+            )
+        except TypeError:
+            return DynamicCache(ddp_cache_data=past_key_values)
 
     @staticmethod
     def _resolve_rotary_embedding(attention: Any, transformer: Any) -> Any:
@@ -456,6 +479,7 @@ class HuggingFaceBackend:
             item = batch[0]
             input_ids = torch.tensor([item.token_ids], device=self.model.device, dtype=torch.long)
             past = self._past_batch_from_cache((item,))[0]
+            past = self._as_model_cache(self.model.model, past)
             attention_length = item.sequence_length + len(item.token_ids)
             attention_mask = torch.ones(
                 (1, attention_length), device=self.model.device, dtype=torch.long
@@ -490,6 +514,7 @@ class HuggingFaceBackend:
                 )
                 for layer_idx in range(self.cache.config.num_layers)
             )
+        past_key_values = self._as_model_cache(self.model.model, past_key_values)
         input_ids = torch.tensor(
             [item.token_ids for item in batch],
             device=self.model.device,

@@ -54,13 +54,12 @@ when a dependency emits excessive output. This prevents a failed run from
 flooding notebook logs while retaining the exception that identifies the root
 cause.
 
-The Kaggle runner must install the supported Transformers compatibility window
-before importing NanoServe. Kaggle's base image currently provides a newer
-Transformers release whose Llama implementation expects a modern `Cache` object
-with `get_query_offset`; NanoServe's tested adapter intentionally uses the
-legacy tuple cache format from Transformers 4.41.2. The runner therefore pins
-`transformers==4.41.2` and does not install vLLM for the NanoServe-only smoke
-stage.
+NanoServe's backend adapts its legacy tuple cache to the installed Transformers
+cache contract. This preserves the tested 4.41.2 path and supports newer Llama
+releases that require a `Cache` object with `get_query_offset`. The Kaggle
+NanoServe-only smoke stage must not install vLLM or downgrade Transformers: the
+base image is Python 3.13, where the old `tokenizers` wheel required by 4.41.2
+has no compatible binary and would trigger a source build.
 
 ## Metrics and limitations
 

@@ -19,6 +19,12 @@ The Llama forward path called `get_query_offset` on NanoServe's legacy tuple
 cache and failed before decode. This is dependency drift, not a GPU allocation
 or weight-loading failure.
 
+The attempted downgrade then failed because Kaggle uses Python 3.13.16 and the
+old Transformers dependency chain attempted to build `tokenizers` from source.
+The application fix is a compatibility adapter that converts legacy tuples to
+`DynamicCache` when the installed Transformers version supports it, while
+retaining the 4.41.2 legacy path.
+
 ## Review result
 
 - The parent now preserves bounded stdout and stderr, the command, and exit code.
@@ -27,6 +33,7 @@ or weight-loading failure.
 - A second test proves excessive child output is bounded without losing context.
 - The real CLI reproduction exposes the local missing-vLLM traceback correctly.
 - The Kaggle traceback identifies the Transformers cache API mismatch.
+- Local tests cover legacy-to-modern conversion and modern-cache pass-through.
 
 ## Verification
 
@@ -37,6 +44,6 @@ or weight-loading failure.
 
 ## Decision
 
-**PASS WITH FOLLOW-UP.** The diagnostic instrumentation worked. The Kaggle
-runner must pin Transformers 4.41.2, then the NanoServe smoke must pass before
-the same-model comparison matrix is submitted.
+**PASS WITH FOLLOW-UP.** The diagnostic instrumentation worked and the cache
+compatibility fix passes locally. The Kaggle smoke must pass before the
+same-model comparison matrix is submitted.
