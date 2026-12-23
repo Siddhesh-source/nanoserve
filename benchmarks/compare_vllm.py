@@ -13,6 +13,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 import time
 from math import ceil
 from pathlib import Path
@@ -32,6 +33,84 @@ PROMPTS = (
     "Why does a transformer inference engine need a key value cache?",
 )
 _MAX_CHILD_DIAGNOSTIC_CHARS = 12_000
+
+
+def _process_tree_pids() -> set[int]:
+    """Return this process and discoverable descendant process IDs."""
+
+    pids = {os.getpid()}
+    try:
+        import psutil
+
+        pids.update(child.pid for child in psutil.Process().children(recursive=True))
+    except (ImportError, OSError):
+        pass
+    return pids
+
+
+def _nvml_process_memory_bytes() -> int | None:
+    """Return driver-reported GPU memory for this process tree, if available."""
+
+    try:
+        import pynvml
+    except ImportError:
+        return None
+    try:
+        pynvml.nvmlInit()
+        handle = pynvml.nvmlDeviceGetHandleByIndex(torch.cuda.current_device())
+        getter = getattr(pynvml, "nvmlDeviceGetComputeRunningProcesses_v3", None)
+        if getter is None:
+            getter = pynvml.nvmlDeviceGetComputeRunningProcesses_v2
+        processes = getter(handle)
+        pids = _process_tree_pids()
+        values = [
+            int(process.usedGpuMemory)
+            for process in processes
+            if process.pid in pids and process.usedGpuMemory is not None
+        ]
+        return sum(values) if values else None
+    except (AssertionError, RuntimeError, OSError, pynvml.NVMLError):
+        return None
+
+
+class _ProcessMemorySampler:
+    """Sample driver-level process memory while one backend cell runs."""
+
+    def __init__(self, interval_seconds: float = 0.05) -> None:
+        self.interval_seconds = interval_seconds
+        self.peak_bytes = 0
+        self.available = False
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _sample(self) -> None:
+        value = _nvml_process_memory_bytes()
+        if value is not None:
+            self.available = True
+            self.peak_bytes = max(self.peak_bytes, value)
+
+    def __enter__(self) -> "_ProcessMemorySampler":
+        self._sample()
+
+        def sample_loop() -> None:
+            while not self._stop.wait(self.interval_seconds):
+                self._sample()
+
+        self._thread = threading.Thread(target=sample_loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=self.interval_seconds * 2)
+        self._sample()
+
+    @property
+    def peak_memory_mb(self) -> float | None:
+        """Return sampled process memory in MiB, or None when NVML is absent."""
+
+        return self.peak_bytes / 2**20 if self.available else None
 
 
 def _parse_ints(value: str) -> Tuple[int, ...]:
@@ -148,9 +227,11 @@ def _run_nanoserve_case(
     )
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
-    started = time.perf_counter()
-    while scheduler.waiting_count or scheduler.running_count:
-        scheduler.step(backend)
+    with _ProcessMemorySampler() as memory_sampler:
+        started = time.perf_counter()
+        while scheduler.waiting_count or scheduler.running_count:
+            scheduler.step(backend)
+        torch.cuda.synchronize()
     torch.cuda.synchronize()
     elapsed = time.perf_counter() - started
     metrics = scheduler.metrics()
@@ -172,6 +253,8 @@ def _run_nanoserve_case(
         "p95_ttft_ms": metrics["p95_ttft_ms"],
         "p95_inter_token_ms": metrics["p95_inter_token_ms"],
         "peak_gpu_memory_mb": torch.cuda.max_memory_allocated() / 2**20,
+        "peak_process_gpu_memory_mb": memory_sampler.peak_memory_mb,
+        "process_memory_source": "NVML process tree" if memory_sampler.available else None,
         "cleanup_ok": cleanup_ok,
         "measurement_note": "scheduler event timing and paged-cache cleanup",
     }
@@ -237,9 +320,10 @@ def _run_vllm(
         for repetition in range(1, repetitions + 1):
             torch.cuda.reset_peak_memory_stats()
             torch.cuda.synchronize()
-            started = time.perf_counter()
-            outputs = llm.generate(prompts, sampling, use_tqdm=False)
-            torch.cuda.synchronize()
+            with _ProcessMemorySampler() as memory_sampler:
+                started = time.perf_counter()
+                outputs = llm.generate(prompts, sampling, use_tqdm=False)
+                torch.cuda.synchronize()
             elapsed = time.perf_counter() - started
             generated = sum(len(output.outputs[0].token_ids) for output in outputs)
             rows.append(
@@ -254,6 +338,10 @@ def _run_vllm(
                     "p95_ttft_ms": None,
                     "p95_inter_token_ms": None,
                     "peak_gpu_memory_mb": torch.cuda.max_memory_allocated() / 2**20,
+                    "peak_process_gpu_memory_mb": memory_sampler.peak_memory_mb,
+                    "process_memory_source": (
+                        "NVML process tree" if memory_sampler.available else None
+                    ),
                     "cleanup_ok": None,
                     "measurement_note": (
                         "vLLM offline completion timing; TTFT is unavailable "

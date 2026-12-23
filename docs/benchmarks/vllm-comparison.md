@@ -65,9 +65,15 @@ has no compatible binary and would trigger a source build.
 
 NanoServe reports scheduler event p95 TTFT, p95 inter-token latency, generated
 tokens per second, peak allocated CUDA memory, and paged-cache cleanup. The
-current vLLM adapter uses the official offline `LLM.generate` API, which exposes
+comparison now also samples driver-level process memory through NVML, including
+discoverable descendant worker processes. The result is stored as
+`peak_process_gpu_memory_mb` with `process_memory_source` metadata. If NVML
+hides process usage or is unavailable, the value is `null`, never fabricated as
+zero.
+
+The vLLM adapter uses the official offline `LLM.generate` API, which exposes
 completed outputs but not token arrival timestamps. Therefore vLLM TTFT and
-inter-token fields are deliberately `null`, not estimated.
+inter-token fields remain deliberately `null`, not estimated.
 
 Throughput is comparable only when prompt text, generation limit, dtype, model
 revision, concurrency, warmup, and repetitions match. Peak memory is reported
@@ -107,12 +113,11 @@ in batching efficiency and serving overhead under concurrency rather than model
 loading. NanoServe cleanup passed in every measured row.
 
 The vLLM rows report `null` TTFT and inter-token latency because the offline
-`LLM.generate` API does not expose token-arrival timestamps. Its peak memory
-field is `0.0 MB` in this run because vLLM's allocator was not visible through
-Torch's `max_memory_allocated()` counter. That value is invalid as a memory
-comparison and is excluded from interpretation. The generated JSON, CSV, and
-PNG remain the raw artifacts for this run under `results/vllm_comparison.*`
-when reproduced locally or downloaded from Kaggle.
+`LLM.generate` API does not expose token-arrival timestamps. The historical
+`peak_gpu_memory_mb` Torch field was `0.0 MB` for vLLM because its allocator was
+not visible through `max_memory_allocated()`; that value is invalid and is
+excluded from interpretation. The new process-level field is the memory
+comparison field when its source is `NVML process tree`.
 
 The Kaggle install emitted dependency-conflict warnings because vLLM upgraded
 the preinstalled environment to its supported Torch stack. Both backends ran
@@ -161,3 +166,13 @@ python -m benchmarks.compare_vllm \
 
 Next, run the long-context capacity matrix and implement allocator-aware vLLM
 memory collection before making any memory-efficiency claim.
+
+## Allocator-aware memory measurement gate
+
+`benchmarks/compare_vllm.py` now has a driver-level sampler based on NVML. It
+polls the benchmark process and its discoverable descendants during each timed
+cell, which covers vLLM's worker process rather than relying on Torch's
+allocator counters. Windows NVML on the development machine returns process
+IDs with `usedGpuMemory=None`, so the local probe correctly reports memory as
+unavailable. The Linux Kaggle validation is the required evidence for this
+field; no memory conclusion is drawn until that run returns non-null values.
