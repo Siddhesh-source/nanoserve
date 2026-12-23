@@ -45,6 +45,7 @@ class HuggingFaceBackend:
         self.reuse_model_past = reuse_model_past
         self._fresh_prefill_requests: set[str] = set()
         self._model_past: Dict[str, LegacyPast] = {}
+        self._retained_model_past_evictions = 0
         self._pending_speculative: Dict[
             str, Optional[Tuple[ModelBatchItem, Tuple[int, ...], LegacyPast]]
         ] = {}
@@ -71,6 +72,12 @@ class HuggingFaceBackend:
         """Return the number of requests with retained model KV state."""
 
         return len(self._model_past)
+
+    @property
+    def retained_model_past_evictions(self) -> int:
+        """Return the number of live retained mirrors evicted since initialization."""
+
+        return self._retained_model_past_evictions
 
     @property
     def retains_model_past(self) -> bool:
@@ -659,6 +666,13 @@ class HuggingFaceBackend:
         self._fresh_prefill_requests.discard(request_id)
         self._pending_speculative.pop(request_id, None)
         self._model_past.pop(request_id, None)
+
+    def evict_model_past(self, request_id: str) -> None:
+        """Drop a live retained mirror; the authoritative paged cache remains intact."""
+
+        if request_id in self._model_past:
+            self._model_past.pop(request_id)
+            self._retained_model_past_evictions += 1
 
     def _past_batch_from_cache(
         self,

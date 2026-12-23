@@ -51,9 +51,10 @@ def _run_case(
     prompt_tokens: int,
     max_new_tokens: int,
     budget_slots: int | None,
+    reservation_policy: str,
     repetition: int,
 ) -> Dict[str, Any]:
-    """Run one unbounded or fixed-budget admission cell."""
+    """Run one unbounded, worst-case, or incremental admission cell."""
 
     prompt = _prompt_tokens(model, prompt_tokens)
     cache = _cache_for_model(model, concurrency, prompt_tokens, max_new_tokens)
@@ -70,6 +71,7 @@ def _run_case(
         prefill_policy="insertion",
         prefill_chunk_size=prompt_tokens,
         max_retained_model_past_bytes=budget_bytes,
+        retained_model_past_reservation_policy=reservation_policy,
     )
     for index in range(concurrency):
         scheduler.submit(prompt, max_new_tokens, request_id=f"admission-{index}")
@@ -93,7 +95,7 @@ def _run_case(
     cache.clear_prefix_cache()
     cleanup_ok = int(cache.allocated_blocks == 0 and cache.logical_tokens == 0)
     row = {
-        "mode": "fixed_budget" if budget_slots is not None else "unbounded",
+        "mode": reservation_policy if budget_slots is not None else "unbounded",
         "budget_slots": budget_slots or 0,
         "budget_bytes": budget_bytes or 0,
         "repetition": repetition,
@@ -108,6 +110,7 @@ def _run_case(
         "peak_running_requests": peak_running,
         "peak_reserved_retained_model_past_bytes": peak_reserved,
         "peak_retained_model_past_bytes": peak_retained,
+        "retained_model_past_evictions": backend.retained_model_past_evictions,
         "cleanup_ok": cleanup_ok,
     }
     del backend, scheduler, cache
@@ -136,9 +139,13 @@ def run_benchmark(
     )
     rows: List[Dict[str, Any]] = []
     for concurrency in concurrencies:
-        for slots in (None, budget_slots):
+        for slots, policy in (
+            (None, "worst_case"),
+            (budget_slots, "worst_case"),
+            (budget_slots, "incremental"),
+        ):
             for _ in range(warmups):
-                _run_case(model, concurrency, prompt_tokens, max_new_tokens, slots, 0)
+                _run_case(model, concurrency, prompt_tokens, max_new_tokens, slots, policy, 0)
             for repetition in range(1, repetitions + 1):
                 rows.append(
                     _run_case(
@@ -147,6 +154,7 @@ def run_benchmark(
                         prompt_tokens,
                         max_new_tokens,
                         slots,
+                        policy,
                         repetition,
                     )
                 )
@@ -182,7 +190,11 @@ def _write_outputs(rows: Sequence[Dict[str, Any]], metadata: Dict[str, Any], out
         return
     concurrencies = sorted({int(row["concurrency"]) for row in rows})
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
-    for mode, label in (("unbounded", "unbounded"), ("fixed_budget", "fixed budget")):
+    for mode, label in (
+        ("unbounded", "unbounded"),
+        ("worst_case", "worst-case budget"),
+        ("incremental", "incremental budget"),
+    ):
         throughput = []
         waiting = []
         for concurrency in concurrencies:
@@ -231,7 +243,7 @@ def main() -> None:
         args.repetitions,
     )
     _write_outputs(rows, metadata, args.output)
-    for mode in ("unbounded", "fixed_budget"):
+    for mode in ("unbounded", "worst_case", "incremental"):
         for concurrency in concurrencies:
             values = [
                 row["throughput_tokens_per_second"]

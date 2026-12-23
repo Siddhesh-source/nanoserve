@@ -60,3 +60,6 @@ class InferenceBackend(Protocol):
 
     def retained_model_past_bytes_for_tokens(self, token_count: int) -> int:
         """Estimate retained model KV bytes for a sequence length."""
+
+    def evict_model_past(self, request_id: str) -> None:
+        """Drop a live request's retained mirror without ending the request."""
