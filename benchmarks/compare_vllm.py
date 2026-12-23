@@ -31,6 +31,7 @@ PROMPTS = (
     "Describe three practical ways to debug a Python GPU service.",
     "Why does a transformer inference engine need a key value cache?",
 )
+_MAX_CHILD_DIAGNOSTIC_CHARS = 12_000
 
 
 def _parse_ints(value: str) -> Tuple[int, ...]:
@@ -47,6 +48,48 @@ def _version(name: str) -> str:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
         return "not-installed"
+
+
+def _runtime_diagnostics(backend: str, model: str, args: argparse.Namespace) -> Dict[str, Any]:
+    """Return non-secret runtime facts needed to diagnose a child process."""
+    cuda_available = torch.cuda.is_available()
+    return {
+        "backend": backend,
+        "model": model,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "executable": sys.executable,
+        "torch": _version("torch"),
+        "transformers": _version("transformers"),
+        "vllm": _version("vllm"),
+        "cuda_available": cuda_available,
+        "cuda_runtime": torch.version.cuda,
+        "gpu": torch.cuda.get_device_name(0) if cuda_available else "unavailable",
+        "concurrencies": args.concurrencies,
+        "max_new_tokens": args.max_new_tokens,
+        "warmups": args.warmups,
+        "repetitions": args.repetitions,
+        "gpu_memory_utilization": args.gpu_memory_utilization,
+    }
+
+
+def _child_failure_detail(
+    backend: str, command: Sequence[str], exc: subprocess.CalledProcessError
+) -> str:
+    """Format a child failure without hiding the traceback that explains it."""
+    stdout = (exc.stdout or exc.output or "").strip()
+    stderr = (exc.stderr or "").strip()
+    combined = "\n".join(part for part in (stderr, stdout) if part)
+    if not combined:
+        combined = "<child process produced no stdout or stderr>"
+    if len(combined) > _MAX_CHILD_DIAGNOSTIC_CHARS:
+        combined = combined[-_MAX_CHILD_DIAGNOSTIC_CHARS:]
+        combined = "[diagnostic output truncated to the last 12,000 characters]\n" + combined
+    return (
+        f"{backend} backend failed with exit status {exc.returncode}.\n"
+        f"Command: {' '.join(command)}\n"
+        f"Child output:\n{combined}"
+    )
 
 
 def _prompts(concurrency: int) -> List[str]:
@@ -80,6 +123,7 @@ def _run_nanoserve_case(
     prompts: Sequence[str],
     max_new_tokens: int,
     repetition: int,
+    reuse_model_past: bool = False,
 ) -> Dict[str, Any]:
     """Run one NanoServe case through the real scheduler and paged cache."""
     encoded = [
@@ -96,7 +140,12 @@ def _run_nanoserve_case(
     )
     for index, prompt in enumerate(encoded):
         scheduler.submit(prompt, max_new_tokens, request_id=f"request-{index}")
-    backend = HuggingFaceBackend(model, cache, use_direct_attention=False)
+    backend = HuggingFaceBackend(
+        model,
+        cache,
+        use_direct_attention=False,
+        reuse_model_past=reuse_model_past,
+    )
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
     started = time.perf_counter()
@@ -138,6 +187,7 @@ def _run_nanoserve(
     max_new_tokens: int,
     warmups: int,
     repetitions: int,
+    reuse_model_past: bool = False,
 ) -> List[Dict[str, Any]]:
     """Run the NanoServe matrix in the isolated child process."""
     if not torch.cuda.is_available():
@@ -147,9 +197,11 @@ def _run_nanoserve(
     for concurrency in concurrencies:
         prompts = _prompts(concurrency)
         for _ in range(warmups):
-            _run_nanoserve_case(model, prompts, max_new_tokens, 0)
+            _run_nanoserve_case(model, prompts, max_new_tokens, 0, reuse_model_past)
         for repetition in range(1, repetitions + 1):
-            rows.append(_run_nanoserve_case(model, prompts, max_new_tokens, repetition))
+            rows.append(
+                _run_nanoserve_case(model, prompts, max_new_tokens, repetition, reuse_model_past)
+            )
     return rows
 
 
@@ -256,10 +308,21 @@ def _write_chart(rows: Sequence[Dict[str, Any]], output: Path) -> None:
 
 def _child(args: argparse.Namespace) -> None:
     """Execute one backend in an isolated process and write child JSON."""
+    print(
+        "NANOSERVE_BENCHMARK_RUNTIME "
+        + json.dumps(_runtime_diagnostics(args.backend, args.model, args), sort_keys=True),
+        file=sys.stderr,
+        flush=True,
+    )
     concurrencies = _parse_ints(args.concurrencies)
     if args.backend == "nanoserve":
         rows = _run_nanoserve(
-            args.model, concurrencies, args.max_new_tokens, args.warmups, args.repetitions
+            args.model,
+            concurrencies,
+            args.max_new_tokens,
+            args.warmups,
+            args.repetitions,
+            getattr(args, "reuse_model_past", False),
         )
     else:
         rows = _run_vllm(
@@ -305,25 +368,20 @@ def run(args: argparse.Namespace) -> Path:
             "--child-output",
             str(child_output),
         ]
+        if getattr(args, "reuse_model_past", False) and backend == "nanoserve":
+            command.append("--reuse-model-past")
         try:
+            child_env = os.environ.copy()
+            child_env["PYTHONUNBUFFERED"] = "1"
             subprocess.run(
                 command,
                 check=True,
-                env=os.environ.copy(),
+                env=child_env,
                 capture_output=True,
                 text=True,
             )
         except subprocess.CalledProcessError as exc:
-            output_lines = (exc.stderr or exc.stdout or "").strip().splitlines()
-            detail = next(
-                (
-                    line
-                    for line in reversed(output_lines)
-                    if line.startswith("RuntimeError:") or line.startswith("ModuleNotFoundError:")
-                ),
-                f"process exited with status {exc.returncode}",
-            )
-            raise RuntimeError(f"{backend} backend failed: {detail}") from exc
+            raise RuntimeError(_child_failure_detail(backend, command, exc)) from exc
         rows.extend(json.loads(child_output.read_text(encoding="utf-8")))
         child_output.unlink()
     metadata = {
@@ -339,7 +397,8 @@ def run(args: argparse.Namespace) -> Path:
         "transformers": _version("transformers"),
         "vllm": _version("vllm"),
         "cuda_runtime": torch.version.cuda,
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "unavailable",
+        "gpu": (torch.cuda.get_device_name(0) if torch.cuda.is_available() else "unavailable"),
+        "reuse_model_past": getattr(args, "reuse_model_past", False),
     }
     _write_rows(rows, output, metadata)
     _write_chart(rows, output)
@@ -360,6 +419,11 @@ def main() -> None:
     parser.add_argument("--backend-run", action="store_true")
     parser.add_argument("--backend", choices=("nanoserve", "vllm"))
     parser.add_argument("--child-output", type=Path)
+    parser.add_argument(
+        "--reuse-model-past",
+        action="store_true",
+        help="Retain per-request model KV state to reduce paged-cache reconstruction.",
+    )
     args = parser.parse_args()
     if args.backend_run:
         if args.backend is None or args.child_output is None:

@@ -14,16 +14,19 @@ same Linux CUDA stack with the same model and workload.
 - vLLM absence produces an actionable error only when its backend is selected.
 - NanoServe smoke execution was verified locally at concurrency 1 and 4.
 - Unit tests cover argument validation and deterministic workload generation.
+- The Kaggle T4 matrix completed at concurrency 1/4/16/32 with three measured
+  repetitions after one warmup.
 
 ## No premature optimization
 
-No NanoServe code was changed based on an unmeasured vLLM gap. The next
-optimization must be selected after the Linux CUDA matrix identifies whether
-the gap is caused by scheduler orchestration, attention, KV movement, or model
-execution.
+The matrix identifies a real throughput gap without proving its exact source:
+NanoServe reaches 69.2% of vLLM at concurrency 1 and 22.4% at concurrency 32.
+NanoServe scales 3.76x across that range, while vLLM scales 11.64x. This selects
+high-concurrency batching/decode profiling as the next experiment. It does not
+justify optimizing memory because vLLM's Torch memory counter reported 0 MB.
 
 ## Promotion status
 
-The harness is ready for Kaggle/T4 execution. The comparative phase is not
-complete until the generated vLLM rows and the environment metadata are
-reviewed.
+**PROMOTE WITH FOLLOW-UP.** The comparative phase is complete: generated rows,
+environment metadata, and chart artifacts were reviewed. The follow-up is a
+profile-attributed optimization phase, not an unmeasured claim of parity.

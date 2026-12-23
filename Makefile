@@ -24,7 +24,7 @@ test:
 	pytest tests/ -v
 
 coverage:
-	pytest tests/ --cov=nanoserve --cov-report=html --cov-report=term
+	pytest tests/ --cov=nanoserve --cov-config=.coveragerc --cov-report=html --cov-report=term --cov-fail-under=90
 
 benchmark:
 	python benchmarks/run_all.py

@@ -1,0 +1,11 @@
+[run]
+branch = False
+source = nanoserve
+
+[report]
+# Triton is an optional Linux GPU kernel. Its correctness gate is separate from
+# the portable CPU suite because the dependency is unavailable on Windows/CI.
+omit =
+    nanoserve/triton_attention.py
+fail_under = 90
+precision = 2

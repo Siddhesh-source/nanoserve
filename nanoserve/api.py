@@ -302,15 +302,17 @@ class InferenceService:
 
         text_parts: List[str] = []
         final = _StreamEvent(done=True, finish_reason="error")
-        while True:
-            event = await state.events.get()
-            if event.error:
-                raise APIError(event.error, 500, "server_error")
-            if event.done:
-                final = event
-                break
-            text_parts.append(event.text)
-        await self.close_request(state.request_id)
+        try:
+            while True:
+                event = await state.events.get()
+                if event.error:
+                    raise APIError(event.error, 500, "server_error")
+                if event.done:
+                    final = event
+                    break
+                text_parts.append(event.text)
+        finally:
+            await self.close_request(state.request_id)
         return "".join(text_parts), final
 
     def usage(self, state: _RequestState) -> Dict[str, int]:

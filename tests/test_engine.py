@@ -5,6 +5,7 @@ import torch
 from types import SimpleNamespace
 
 from nanoserve.cache import KVCacheConfig, PagedKVCache
+import nanoserve.engine.backend as backend_module
 from nanoserve.engine import (
     EngineStepResult,
     HuggingFaceBackend,
@@ -22,6 +23,46 @@ def test_engine_public_exports_are_backed_by_modular_components() -> None:
     assert HuggingFaceBackend.__module__ == "nanoserve.engine.backend"
     assert PrefillDecodeScheduler.__module__ == "nanoserve.engine.scheduler"
     assert ModelBatchItem.__module__ == "nanoserve.engine.types"
+
+
+def test_backend_adapts_legacy_kv_tuples_to_transformers_cache() -> None:
+    """The backend keeps the legacy cache boundary while satisfying newer HF APIs."""
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache)
+    key = torch.zeros((1, 1, 2, 2))
+    value = torch.ones_like(key)
+
+    adapted = backend._as_model_cache(backend.model.model, ((key, value),))
+
+    assert hasattr(adapted, "get_seq_length")
+    legacy = backend._as_legacy_past(adapted)
+    assert torch.equal(legacy[0][0], key)
+    assert torch.equal(legacy[0][1], value)
+
+
+def test_backend_keeps_an_already_modern_cache_instance() -> None:
+    """Modern Transformers caches must pass through without reconstruction."""
+
+    class ModernCache:
+        def update(self, *args):
+            return args
+
+        def get_seq_length(self):
+            return 2
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache)
+    modern = ModernCache()
+
+    assert backend._as_model_cache(backend.model.model, modern) is modern
+
+
+def test_backend_rejects_unknown_cache_container() -> None:
+    """Unsupported cache containers fail at the adapter boundary."""
+
+    with pytest.raises(TypeError, match="supported cache container"):
+        HuggingFaceBackend._as_legacy_past(object())
 
 
 class FakeBackend:
@@ -145,7 +186,10 @@ def test_fair_prefill_prevents_short_request_starvation() -> None:
     insertion_result, insertion_backend = run("insertion")
 
     assert fair_result.completed == ("short",)
-    assert [item.request_id for item in fair_backend.prefill_batches[0]] == ["long", "short"]
+    assert [item.request_id for item in fair_backend.prefill_batches[0]] == [
+        "long",
+        "short",
+    ]
     assert insertion_result.completed == ()
     assert [item.request_id for item in insertion_backend.prefill_batches[0]] == ["long"]
 
@@ -427,6 +471,40 @@ def test_decode_failure_releases_all_affected_requests() -> None:
     assert scheduler.get_request(second)["phase"] == RequestPhase.FAILED.value
 
 
+def test_backend_speculative_decode_rejects_missing_context_before_model_call() -> None:
+    """Speculative verification must not create pending state without full context."""
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2))
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache, draft_model=FakeModelWrapper())
+    item = ModelBatchItem(
+        "request", (1,), (), sequence_length=1, remaining_tokens=1, context_tokens=()
+    )
+
+    with pytest.raises(ValueError, match="full context_tokens"):
+        backend.decode_speculative((item,), max_draft_tokens=2)
+
+    assert backend._pending_speculative == {}
+
+
+def test_prefill_cache_write_failure_marks_request_failed_and_releases_blocks() -> None:
+    """A cache write exception must not strand a prefill allocation."""
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2))
+    scheduler = PrefillDecodeScheduler(cache, max_batch_size=1, prefill_budget_tokens=4)
+    request_id = scheduler.submit((1, 2), 1, request_id="write-failure")
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache)
+
+    def fail_write(*_args, **_kwargs):
+        raise RuntimeError("cache write failed")
+
+    cache.write = fail_write
+    with pytest.raises(RuntimeError, match="cache write failed"):
+        scheduler.step(backend)
+
+    assert scheduler.get_request(request_id)["phase"] == RequestPhase.FAILED.value
+    assert cache.allocated_blocks == 0
+
+
 def test_hugging_face_backend_writes_kv_and_releases_past() -> None:
     cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
     scheduler = PrefillDecodeScheduler(cache, max_batch_size=1, prefill_budget_tokens=8)
@@ -438,6 +516,35 @@ def test_hugging_face_backend_writes_kv_and_releases_past() -> None:
     assert result.completed == (request_id,)
     assert cache.allocated_blocks == 0
     assert not hasattr(backend, "_past_key_values")
+
+
+def test_backend_reuses_model_past_and_releases_the_duplicate_state(
+    monkeypatch,
+) -> None:
+    """The opt-in mirror avoids cache reads after prefill and is lifecycle-scoped."""
+
+    cache = PagedKVCache(KVCacheConfig(8, 4, 1, 1, 2, dtype=torch.float32))
+    cache.allocate_sequence("request", reserved_tokens=4)
+    cache.append_tokens("request", 2)
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache, reuse_model_past=True)
+    item = ModelBatchItem("request", (1, 2), cache.get_block_table("request"), 0)
+
+    backend.prefill((item,))
+    cache.append_tokens("request", 1)
+
+    def fail_read(*_args, **_kwargs):
+        raise AssertionError("retained model past should avoid paged-cache reconstruction")
+
+    monkeypatch.setattr(cache, "read", fail_read)
+    monkeypatch.setattr(cache, "read_batch", fail_read)
+    decoded = backend.decode(
+        (ModelBatchItem("request", (2,), cache.get_block_table("request"), 2),)
+    )
+
+    assert decoded["request"] == 2
+    assert backend._model_past["request"][0][0].shape[2] == 2
+    backend.release("request")
+    assert "request" not in backend._model_past
 
 
 def test_hugging_face_scheduler_commits_speculative_tokens() -> None:
@@ -576,3 +683,68 @@ def test_gpt_neox_rotary_embedding_resolution_is_version_tolerant() -> None:
         rotary_emb = None
 
     assert HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer()) is sentinel
+
+
+def test_llama_direct_decode_uses_paged_attention_and_writes_kv(monkeypatch) -> None:
+    """The Llama direct path must execute its real layer boundary and persist new KV."""
+
+    class FakeRotary:
+        def __call__(self, value, position_ids):
+            return torch.zeros_like(value), torch.zeros_like(value)
+
+    class FakeAttention(torch.nn.Module):
+        num_heads = 2
+        num_key_value_heads = 1
+        head_dim = 2
+
+        def __init__(self):
+            super().__init__()
+            self.q_proj = torch.nn.Linear(4, 4, bias=False)
+            self.k_proj = torch.nn.Linear(4, 2, bias=False)
+            self.v_proj = torch.nn.Linear(4, 2, bias=False)
+            self.o_proj = torch.nn.Linear(4, 4, bias=False)
+            self.rotary_emb = FakeRotary()
+
+    class FakeLayer(torch.nn.Module):
+        use_parallel_residual = False
+
+        def __init__(self):
+            super().__init__()
+            self.self_attn = FakeAttention()
+            self.input_layernorm = torch.nn.Identity()
+            self.post_attention_layernorm = torch.nn.Identity()
+            self.mlp = torch.nn.Identity()
+
+    transformer = SimpleNamespace(
+        embed_tokens=torch.nn.Embedding(8, 4),
+        layers=torch.nn.ModuleList([FakeLayer()]),
+        norm=torch.nn.Identity(),
+    )
+    hf_model = SimpleNamespace(
+        model=transformer,
+        lm_head=torch.nn.Linear(4, 8, bias=False),
+    )
+    wrapper = SimpleNamespace(model=hf_model, device="cpu")
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    cache.allocate_sequence("llama", reserved_tokens=1)
+    cache.append_tokens("llama", 1)
+    backend = HuggingFaceBackend(wrapper, cache, use_direct_llama=True)
+    captured = {}
+
+    def fake_paged_attention(query, key_blocks, value_blocks, lengths, block_size, **kwargs):
+        captured["block_size"] = block_size
+        captured["lengths"] = lengths
+        return torch.zeros_like(query)
+
+    monkeypatch.setattr(backend_module, "paged_decode_attention", fake_paged_attention)
+    monkeypatch.setattr(
+        backend_module,
+        "apply_llama_rotary_pos_emb",
+        lambda query, key, cos, sin: (query, key),
+    )
+
+    result = backend.decode((ModelBatchItem("llama", (1,), cache.get_block_table("llama"), 1),))
+
+    assert result["llama"] in range(8)
+    assert captured == {"block_size": 4, "lengths": (0,)}
+    assert cache.read("llama", 0, 1)[0].shape == (1, 1, 2)

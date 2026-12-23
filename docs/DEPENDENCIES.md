@@ -74,3 +74,16 @@ FastAPI's release notes are the source for server-framework changes:
 Transformers API behavior is checked against the official
 [Transformers documentation](https://huggingface.co/docs/transformers/index)
 before changing the compatibility window.
+
+## Coverage gate
+
+The repository enforces a 90% package line-coverage threshold in both the local
+`make coverage` target and CI. The threshold follows the existing pytest-cov
+gate and excludes
+only `nanoserve/triton_attention.py`, which is an optional Triton GPU kernel
+with a separate GPU correctness gate. The two optional CUDA acceleration
+methods in `quantization.py` are marked out of the portable CPU threshold;
+their CUDA tests run when a CUDA environment and optional backend are present.
+This keeps the reported number honest: CPU coverage measures the portable
+serving core, while accelerator-specific behavior is validated by its own
+environment-specific tests rather than being treated as executed locally.

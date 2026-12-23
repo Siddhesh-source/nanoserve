@@ -33,6 +33,7 @@ class HuggingFaceBackend:
         use_direct_llama: bool = False,
         draft_model: Optional[Any] = None,
         direct_speculative_kv: bool = True,
+        reuse_model_past: bool = False,
     ) -> None:
         self.model = model
         self.cache = cache
@@ -41,7 +42,9 @@ class HuggingFaceBackend:
         self.use_direct_llama = use_direct_llama
         self.draft_model = draft_model
         self.direct_speculative_kv = direct_speculative_kv
+        self.reuse_model_past = reuse_model_past
         self._fresh_prefill_requests: set[str] = set()
+        self._model_past: Dict[str, LegacyPast] = {}
         self._pending_speculative: Dict[
             str, Optional[Tuple[ModelBatchItem, Tuple[int, ...], LegacyPast]]
         ] = {}
@@ -86,8 +89,19 @@ class HuggingFaceBackend:
             )
             for item in batch
         )
-        past_by_request = self._past_batch_from_cache(batch, past_lengths)
+        if self.reuse_model_past:
+            past_by_request = []
+            for item, length in zip(batch, past_lengths):
+                past = self._model_past.get(item.request_id)
+                if past is None:
+                    past = self._past_batch_from_cache((item,), (length,))[0]
+                else:
+                    past = self._slice_past(past, length)
+                past_by_request.append(past)
+        else:
+            past_by_request = self._past_batch_from_cache(batch, past_lengths)
         past_key_values, lengths = self._pad_past(past_by_request)
+        past_key_values = self._as_model_cache(self.model.model, past_key_values)
         max_length = max(lengths)
         input_ids = torch.tensor(
             [item.token_ids for item in batch],
@@ -121,6 +135,8 @@ class HuggingFaceBackend:
         for row, item in enumerate(batch):
             compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
             self._write_new_kv(item, compact_past, 1)
+            if self.reuse_model_past:
+                self._model_past[item.request_id] = compact_past
         self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
         return {item.request_id: int(sampled_tokens[row].item()) for row, item in enumerate(batch)}
 
@@ -198,11 +214,34 @@ class HuggingFaceBackend:
         """Return whether the wrapped model exposes the Llama internals we use."""
 
         model = getattr(self.model, "model", None)
+        transformer = getattr(model, "model", model)
         return (
-            hasattr(model, "layers")
-            and hasattr(model, "embed_tokens")
-            and hasattr(self.model.model, "lm_head")
+            hasattr(transformer, "layers")
+            and hasattr(transformer, "embed_tokens")
+            and hasattr(model, "lm_head")
         )
+
+    @staticmethod
+    def _as_model_cache(model: Any, past_key_values: Any) -> Any:
+        """Adapt legacy KV tuples to the installed Transformers cache contract."""
+
+        if past_key_values is None or (
+            hasattr(past_key_values, "update") and hasattr(past_key_values, "get_seq_length")
+        ):
+            return past_key_values
+        try:
+            from transformers.cache_utils import DynamicCache
+        except ImportError:
+            return past_key_values
+        if hasattr(DynamicCache, "from_legacy_cache"):
+            return DynamicCache.from_legacy_cache(past_key_values)
+        try:
+            return DynamicCache(
+                ddp_cache_data=past_key_values,
+                config=getattr(model, "config", None),
+            )
+        except TypeError:
+            return DynamicCache(ddp_cache_data=past_key_values)
 
     @staticmethod
     def _resolve_rotary_embedding(attention: Any, transformer: Any) -> Any:
@@ -345,7 +384,9 @@ class HuggingFaceBackend:
         transformer = hf_model.model
         lengths = tuple(max(0, item.sequence_length - 1) for item in batch)
         input_ids = torch.tensor(
-            [item.token_ids for item in batch], device=self.model.device, dtype=torch.long
+            [item.token_ids for item in batch],
+            device=self.model.device,
+            dtype=torch.long,
         )
         position_ids = torch.tensor(lengths, device=self.model.device, dtype=torch.long).unsqueeze(
             1
@@ -432,7 +473,12 @@ class HuggingFaceBackend:
             for past in past_by_request:
                 if past is None:
                     key = torch.empty(
-                        (1, self.cache.config.num_kv_heads, 0, self.cache.config.head_dim),
+                        (
+                            1,
+                            self.cache.config.num_kv_heads,
+                            0,
+                            self.cache.config.head_dim,
+                        ),
                         dtype=self.cache.config.dtype,
                         device=self.cache.config.device,
                     )
@@ -455,6 +501,7 @@ class HuggingFaceBackend:
             item = batch[0]
             input_ids = torch.tensor([item.token_ids], device=self.model.device, dtype=torch.long)
             past = self._past_batch_from_cache((item,))[0]
+            past = self._as_model_cache(self.model.model, past)
             attention_length = item.sequence_length + len(item.token_ids)
             attention_mask = torch.ones(
                 (1, attention_length), device=self.model.device, dtype=torch.long
@@ -465,9 +512,10 @@ class HuggingFaceBackend:
                 past_key_values=past,
                 use_cache=True,
             )
-            self._write_new_kv(
-                item, self._as_legacy_past(outputs.past_key_values), len(item.token_ids)
-            )
+            legacy_past = self._as_legacy_past(outputs.past_key_values)
+            self._write_new_kv(item, legacy_past, len(item.token_ids))
+            if self.reuse_model_past:
+                self._model_past[item.request_id] = legacy_past
             return
 
         past_by_request = self._past_batch_from_cache(batch)
@@ -489,6 +537,7 @@ class HuggingFaceBackend:
                 )
                 for layer_idx in range(self.cache.config.num_layers)
             )
+        past_key_values = self._as_model_cache(self.model.model, past_key_values)
         input_ids = torch.tensor(
             [item.token_ids for item in batch],
             device=self.model.device,
@@ -510,6 +559,8 @@ class HuggingFaceBackend:
                 (keys[row : row + 1], values[row : row + 1]) for keys, values in legacy_past
             )
             self._write_new_kv(item, row_past, len(item.token_ids))
+            if self.reuse_model_past:
+                self._model_past[item.request_id] = row_past
 
     @staticmethod
     def _as_legacy_past(
@@ -544,11 +595,24 @@ class HuggingFaceBackend:
             )
         return tuple(compact)
 
+    @staticmethod
+    def _slice_past(past_key_values: LegacyPast, sequence_length: int) -> LegacyPast:
+        """Return a prefix of retained KV state for first-token correction."""
+
+        return tuple(
+            (
+                keys[:, :, :sequence_length, :].contiguous(),
+                values[:, :, :sequence_length, :].contiguous(),
+            )
+            for keys, values in past_key_values
+        )
+
     def release(self, request_id: str) -> None:
         """Drop model-side past state for a terminal request."""
 
         self._fresh_prefill_requests.discard(request_id)
         self._pending_speculative.pop(request_id, None)
+        self._model_past.pop(request_id, None)
 
     def _past_batch_from_cache(
         self,

@@ -62,6 +62,18 @@ def test_int8_gemm_falls_back_on_cpu() -> None:
     assert torch.allclose(fused(inputs), QuantizedLinear.from_linear(layer)(inputs), atol=0.02)
 
 
+def test_bitsandbytes_backend_falls_back_without_cuda_or_optional_package() -> None:
+    """The optional backend keeps the portable result when acceleration is unavailable."""
+
+    torch.manual_seed(14)
+    layer = nn.Linear(12, 5)
+    reference = QuantizedLinear.from_linear(layer, backend="reference")
+    optional = QuantizedLinear.from_linear(layer, backend="bitsandbytes")
+    inputs = torch.randn(4, 12)
+
+    assert torch.allclose(optional(inputs), reference(inputs), atol=0.02, rtol=0.02)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA int8 GEMM is required")
 def test_set_backend_pads_reference_weights_for_cuda() -> None:
     layer = nn.Linear(63, 47, device="cuda", dtype=torch.float16)
@@ -136,6 +148,30 @@ def test_quantization_rejects_unsupported_width() -> None:
         QuantizationConfig(bits=4)
     with pytest.raises(ValueError, match="backend"):
         QuantizationConfig(backend="unknown")
+
+
+@pytest.mark.parametrize(
+    "qweight, scale, message",
+    [
+        (torch.zeros(2, 3, dtype=torch.float32), torch.ones(2), "qweight"),
+        (torch.zeros(2, 3, dtype=torch.int8), torch.ones(3), "scale"),
+    ],
+)
+def test_quantized_linear_rejects_invalid_serialized_tensors(
+    qweight: torch.Tensor, scale: torch.Tensor, message: str
+) -> None:
+    """Corrupt serialized quantization state fails before registration."""
+
+    with pytest.raises(ValueError, match=message):
+        QuantizedLinear(3, 2, qweight, scale, None)
+
+
+def test_quantized_linear_rejects_invalid_backend_switch() -> None:
+    """Runtime backend changes accept only registered implementations."""
+
+    quantized = QuantizedLinear.from_linear(nn.Linear(3, 2))
+    with pytest.raises(ValueError, match="backend"):
+        quantized.set_backend("missing")
 
 
 def test_quantized_state_round_trip() -> None:

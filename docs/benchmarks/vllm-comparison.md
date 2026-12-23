@@ -39,6 +39,28 @@ The exact vLLM release, CUDA version, GPU, driver, and model revision must be
 recorded with the generated JSON before interpreting a gap. The script writes
 CSV, JSON, and a throughput PNG with the same stem.
 
+## Failure diagnostics
+
+Each isolated backend child prints a `NANOSERVE_BENCHMARK_RUNTIME` JSON line to
+stderr before loading the model. It contains only non-secret environment facts:
+Python executable/version, platform, Torch/Transformers/vLLM versions, CUDA
+availability, GPU name, and workload parameters. If a child exits unsuccessfully,
+the parent preserves that runtime line, the full child traceback, stdout, stderr,
+exit status, and command. This makes dependency, CUDA, model-loading, and
+benchmark-code failures distinguishable from a queue or allocation failure.
+
+The parent bounds captured diagnostics at 12,000 characters and keeps the tail
+when a dependency emits excessive output. This prevents a failed run from
+flooding notebook logs while retaining the exception that identifies the root
+cause.
+
+NanoServe's backend adapts its legacy tuple cache to the installed Transformers
+cache contract. This preserves the tested 4.41.2 path and supports newer Llama
+releases that require a `Cache` object with `get_query_offset`. The Kaggle
+NanoServe-only smoke stage does not install vLLM or downgrade Transformers: the
+base image is Python 3.13, where the old `tokenizers` wheel required by 4.41.2
+has no compatible binary and would trigger a source build.
+
 ## Metrics and limitations
 
 NanoServe reports scheduler event p95 TTFT, p95 inter-token latency, generated
@@ -62,10 +84,80 @@ The NanoServe-only smoke run completed with cleanup checks passing:
 | 4 | 58 | 16 | 31.57 tok/s | 269 ms | 2,118.5 MB | pass |
 
 These are a local NanoServe smoke run with zero warmups and one repetition,
-not a NanoServe-versus-vLLM result. The vLLM comparison remains pending until a
-Linux CUDA environment executes the same command.
+not a NanoServe-versus-vLLM result.
 
-## Next step
+## Kaggle T4 comparison evidence
 
-Run the scripted matrix on a Kaggle T4, then use the resulting gap to select one
-optimization target. Do not claim vLLM parity from the local smoke evidence.
+The full matrix completed successfully on 2026-12-23 with TinyLlama 1.1B,
+Python 3.13.16, Torch 2.14.0, Transformers 5.20.2, vLLM 0.35.0, CUDA 13.0,
+and a Tesla T4. It used one warmup and three measured repetitions per cell;
+the table reports medians across those repetitions.
+
+| Concurrent requests | NanoServe tok/s | vLLM tok/s | NanoServe / vLLM | NanoServe p95 TTFT | NanoServe p95 inter-token | NanoServe peak MB | Cleanup |
+|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 1 | 25.47 | 36.79 | 69.2% | 75.20 ms | 35.61 ms | 2,110.9 | pass |
+| 4 | 48.10 | 139.18 | 34.6% | 221.69 ms | 65.14 ms | 2,118.1 | pass |
+| 16 | 82.87 | 308.79 | 26.8% | 470.97 ms | 156.02 ms | 2,145.3 | pass |
+| 32 | 95.89 | 428.43 | 22.4% | 786.09 ms | 273.89 ms | 2,182.7 | pass |
+
+Interpretation: NanoServe reached 69.2% of vLLM throughput at one request,
+falling to 22.4% at 32 concurrent requests. NanoServe throughput still scaled
+3.76x from concurrency 1 to 32, but vLLM scaled 11.64x, so the gap is primarily
+in batching efficiency and serving overhead under concurrency rather than model
+loading. NanoServe cleanup passed in every measured row.
+
+The vLLM rows report `null` TTFT and inter-token latency because the offline
+`LLM.generate` API does not expose token-arrival timestamps. Its peak memory
+field is `0.0 MB` in this run because vLLM's allocator was not visible through
+Torch's `max_memory_allocated()` counter. That value is invalid as a memory
+comparison and is excluded from interpretation. The generated JSON, CSV, and
+PNG remain the raw artifacts for this run under `results/vllm_comparison.*`
+when reproduced locally or downloaded from Kaggle.
+
+The Kaggle install emitted dependency-conflict warnings because vLLM upgraded
+the preinstalled environment to its supported Torch stack. Both backends ran
+in that same environment, so throughput is comparable for this run, but the
+result is not a claim about NanoServe's pinned production dependency matrix.
+
+## Optimization gate: retained model KV state
+
+The baseline exposed repeated paged-cache reconstruction and Transformers cache
+conversion on every generic decode step. The safe optimization retains an
+execution-local model-past mirror per request while keeping the paged cache
+authoritative. It is enabled with `--reuse-model-past` and remains opt-in
+because it duplicates model KV residency.
+
+The controlled rerun used the same model, prompts, T4, dtype, concurrency
+matrix, warmup, repetitions, and output limit as the baseline. Values are
+medians across the three measured repetitions:
+
+| Concurrent requests | Baseline NanoServe tok/s | Retained-past tok/s | Change | vLLM tok/s | Retained-past / vLLM | p95 TTFT | Peak MB | Cleanup |
+|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 1 | 25.47 | 29.60 | +16.2% | 36.83 | 80.4% | 68.20 ms | 2,110.9 | pass |
+| 4 | 48.10 | 60.64 | +26.1% | 135.11 | 44.9% | 198.90 ms | 2,118.1 | pass |
+| 16 | 82.87 | 118.06 | +42.5% | 307.99 | 38.3% | 401.70 ms | 2,145.4 | pass |
+| 32 | 95.89 | 140.10 | +46.1% | 425.21 | 32.9% | 669.60 ms | 2,183.0 | pass |
+
+NanoServe scaling improved from 3.76x to 4.73x between concurrency 1 and 32.
+This confirms cache reconstruction was a material part of the high-concurrency
+overhead, but it does not close the batching/kernel gap to vLLM. The retained
+path is therefore promoted as an opt-in generic-backend optimization, not as a
+default serving policy.
+
+Peak Torch-allocated memory was effectively unchanged for this short,
+eight-token workload, but that is not a capacity proof: the retained mirror
+duplicates model KV tensors, and vLLM's allocator remains invisible to Torch's
+memory counter. Long-context capacity and allocator-aware memory measurement
+remain open blockers.
+
+The raw optimized artifacts were generated by the same harness with:
+
+```bash
+python -m benchmarks.compare_vllm \
+  --backends nanoserve,vllm --concurrencies 1,4,16,32 \
+  --warmups 1 --repetitions 3 --max-new-tokens 8 \
+  --reuse-model-past --output results/vllm_comparison_reuse
+```
+
+Next, run the long-context capacity matrix and implement allocator-aware vLLM
+memory collection before making any memory-efficiency claim.
