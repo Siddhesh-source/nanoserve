@@ -50,9 +50,7 @@ def _version(name: str) -> str:
         return "not-installed"
 
 
-def _runtime_diagnostics(
-    backend: str, model: str, args: argparse.Namespace
-) -> Dict[str, Any]:
+def _runtime_diagnostics(backend: str, model: str, args: argparse.Namespace) -> Dict[str, Any]:
     """Return non-secret runtime facts needed to diagnose a child process."""
     cuda_available = torch.cuda.is_available()
     return {
@@ -86,9 +84,7 @@ def _child_failure_detail(
         combined = "<child process produced no stdout or stderr>"
     if len(combined) > _MAX_CHILD_DIAGNOSTIC_CHARS:
         combined = combined[-_MAX_CHILD_DIAGNOSTIC_CHARS:]
-        combined = (
-            "[diagnostic output truncated to the last 12,000 characters]\n" + combined
-        )
+        combined = "[diagnostic output truncated to the last 12,000 characters]\n" + combined
     return (
         f"{backend} backend failed with exit status {exc.returncode}.\n"
         f"Command: {' '.join(command)}\n"
@@ -131,8 +127,7 @@ def _run_nanoserve_case(
 ) -> Dict[str, Any]:
     """Run one NanoServe case through the real scheduler and paged cache."""
     encoded = [
-        tuple(int(token) for token in model.encode(prompt)[0].tolist())
-        for prompt in prompts
+        tuple(int(token) for token in model.encode(prompt)[0].tolist()) for prompt in prompts
     ]
     prompt_tokens = max(len(prompt) for prompt in encoded)
     cache = _cache_for_model(model, len(prompts), prompt_tokens, max_new_tokens)
@@ -205,9 +200,7 @@ def _run_nanoserve(
             _run_nanoserve_case(model, prompts, max_new_tokens, 0, reuse_model_past)
         for repetition in range(1, repetitions + 1):
             rows.append(
-                _run_nanoserve_case(
-                    model, prompts, max_new_tokens, repetition, reuse_model_past
-                )
+                _run_nanoserve_case(model, prompts, max_new_tokens, repetition, reuse_model_past)
             )
     return rows
 
@@ -254,9 +247,7 @@ def _run_vllm(
                     "backend": "vllm",
                     "repetition": repetition,
                     "concurrency": concurrency,
-                    "prompt_tokens": sum(
-                        len(output.prompt_token_ids) for output in outputs
-                    ),
+                    "prompt_tokens": sum(len(output.prompt_token_ids) for output in outputs),
                     "generated_tokens": generated,
                     "throughput_tokens_per_second": generated / elapsed,
                     "elapsed_seconds": elapsed,
@@ -273,9 +264,7 @@ def _run_vllm(
     return rows
 
 
-def _write_rows(
-    rows: Sequence[Dict[str, Any]], output: Path, metadata: Dict[str, Any]
-) -> None:
+def _write_rows(rows: Sequence[Dict[str, Any]], output: Path, metadata: Dict[str, Any]) -> None:
     """Write raw comparison rows as CSV and JSON."""
     output.parent.mkdir(parents=True, exist_ok=True)
     fields = list(rows[0]) if rows else []
@@ -321,9 +310,7 @@ def _child(args: argparse.Namespace) -> None:
     """Execute one backend in an isolated process and write child JSON."""
     print(
         "NANOSERVE_BENCHMARK_RUNTIME "
-        + json.dumps(
-            _runtime_diagnostics(args.backend, args.model, args), sort_keys=True
-        ),
+        + json.dumps(_runtime_diagnostics(args.backend, args.model, args), sort_keys=True),
         file=sys.stderr,
         flush=True,
     )
@@ -410,11 +397,7 @@ def run(args: argparse.Namespace) -> Path:
         "transformers": _version("transformers"),
         "vllm": _version("vllm"),
         "cuda_runtime": torch.version.cuda,
-        "gpu": (
-            torch.cuda.get_device_name(0)
-            if torch.cuda.is_available()
-            else "unavailable"
-        ),
+        "gpu": (torch.cuda.get_device_name(0) if torch.cuda.is_available() else "unavailable"),
         "reuse_model_past": getattr(args, "reuse_model_past", False),
     }
     _write_rows(rows, output, metadata)
