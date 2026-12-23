@@ -50,7 +50,9 @@ def _version(name: str) -> str:
         return "not-installed"
 
 
-def _runtime_diagnostics(backend: str, model: str, args: argparse.Namespace) -> Dict[str, Any]:
+def _runtime_diagnostics(
+    backend: str, model: str, args: argparse.Namespace
+) -> Dict[str, Any]:
     """Return non-secret runtime facts needed to diagnose a child process."""
     cuda_available = torch.cuda.is_available()
     return {
@@ -84,7 +86,9 @@ def _child_failure_detail(
         combined = "<child process produced no stdout or stderr>"
     if len(combined) > _MAX_CHILD_DIAGNOSTIC_CHARS:
         combined = combined[-_MAX_CHILD_DIAGNOSTIC_CHARS:]
-        combined = "[diagnostic output truncated to the last 12,000 characters]\n" + combined
+        combined = (
+            "[diagnostic output truncated to the last 12,000 characters]\n" + combined
+        )
     return (
         f"{backend} backend failed with exit status {exc.returncode}.\n"
         f"Command: {' '.join(command)}\n"
@@ -123,10 +127,12 @@ def _run_nanoserve_case(
     prompts: Sequence[str],
     max_new_tokens: int,
     repetition: int,
+    reuse_model_past: bool = False,
 ) -> Dict[str, Any]:
     """Run one NanoServe case through the real scheduler and paged cache."""
     encoded = [
-        tuple(int(token) for token in model.encode(prompt)[0].tolist()) for prompt in prompts
+        tuple(int(token) for token in model.encode(prompt)[0].tolist())
+        for prompt in prompts
     ]
     prompt_tokens = max(len(prompt) for prompt in encoded)
     cache = _cache_for_model(model, len(prompts), prompt_tokens, max_new_tokens)
@@ -139,7 +145,12 @@ def _run_nanoserve_case(
     )
     for index, prompt in enumerate(encoded):
         scheduler.submit(prompt, max_new_tokens, request_id=f"request-{index}")
-    backend = HuggingFaceBackend(model, cache, use_direct_attention=False)
+    backend = HuggingFaceBackend(
+        model,
+        cache,
+        use_direct_attention=False,
+        reuse_model_past=reuse_model_past,
+    )
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
     started = time.perf_counter()
@@ -181,6 +192,7 @@ def _run_nanoserve(
     max_new_tokens: int,
     warmups: int,
     repetitions: int,
+    reuse_model_past: bool = False,
 ) -> List[Dict[str, Any]]:
     """Run the NanoServe matrix in the isolated child process."""
     if not torch.cuda.is_available():
@@ -190,9 +202,13 @@ def _run_nanoserve(
     for concurrency in concurrencies:
         prompts = _prompts(concurrency)
         for _ in range(warmups):
-            _run_nanoserve_case(model, prompts, max_new_tokens, 0)
+            _run_nanoserve_case(model, prompts, max_new_tokens, 0, reuse_model_past)
         for repetition in range(1, repetitions + 1):
-            rows.append(_run_nanoserve_case(model, prompts, max_new_tokens, repetition))
+            rows.append(
+                _run_nanoserve_case(
+                    model, prompts, max_new_tokens, repetition, reuse_model_past
+                )
+            )
     return rows
 
 
@@ -238,7 +254,9 @@ def _run_vllm(
                     "backend": "vllm",
                     "repetition": repetition,
                     "concurrency": concurrency,
-                    "prompt_tokens": sum(len(output.prompt_token_ids) for output in outputs),
+                    "prompt_tokens": sum(
+                        len(output.prompt_token_ids) for output in outputs
+                    ),
                     "generated_tokens": generated,
                     "throughput_tokens_per_second": generated / elapsed,
                     "elapsed_seconds": elapsed,
@@ -255,7 +273,9 @@ def _run_vllm(
     return rows
 
 
-def _write_rows(rows: Sequence[Dict[str, Any]], output: Path, metadata: Dict[str, Any]) -> None:
+def _write_rows(
+    rows: Sequence[Dict[str, Any]], output: Path, metadata: Dict[str, Any]
+) -> None:
     """Write raw comparison rows as CSV and JSON."""
     output.parent.mkdir(parents=True, exist_ok=True)
     fields = list(rows[0]) if rows else []
@@ -301,14 +321,21 @@ def _child(args: argparse.Namespace) -> None:
     """Execute one backend in an isolated process and write child JSON."""
     print(
         "NANOSERVE_BENCHMARK_RUNTIME "
-        + json.dumps(_runtime_diagnostics(args.backend, args.model, args), sort_keys=True),
+        + json.dumps(
+            _runtime_diagnostics(args.backend, args.model, args), sort_keys=True
+        ),
         file=sys.stderr,
         flush=True,
     )
     concurrencies = _parse_ints(args.concurrencies)
     if args.backend == "nanoserve":
         rows = _run_nanoserve(
-            args.model, concurrencies, args.max_new_tokens, args.warmups, args.repetitions
+            args.model,
+            concurrencies,
+            args.max_new_tokens,
+            args.warmups,
+            args.repetitions,
+            getattr(args, "reuse_model_past", False),
         )
     else:
         rows = _run_vllm(
@@ -354,6 +381,8 @@ def run(args: argparse.Namespace) -> Path:
             "--child-output",
             str(child_output),
         ]
+        if getattr(args, "reuse_model_past", False) and backend == "nanoserve":
+            command.append("--reuse-model-past")
         try:
             child_env = os.environ.copy()
             child_env["PYTHONUNBUFFERED"] = "1"
@@ -381,7 +410,12 @@ def run(args: argparse.Namespace) -> Path:
         "transformers": _version("transformers"),
         "vllm": _version("vllm"),
         "cuda_runtime": torch.version.cuda,
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "unavailable",
+        "gpu": (
+            torch.cuda.get_device_name(0)
+            if torch.cuda.is_available()
+            else "unavailable"
+        ),
+        "reuse_model_past": getattr(args, "reuse_model_past", False),
     }
     _write_rows(rows, output, metadata)
     _write_chart(rows, output)
@@ -402,6 +436,11 @@ def main() -> None:
     parser.add_argument("--backend-run", action="store_true")
     parser.add_argument("--backend", choices=("nanoserve", "vllm"))
     parser.add_argument("--child-output", type=Path)
+    parser.add_argument(
+        "--reuse-model-past",
+        action="store_true",
+        help="Retain per-request model KV state to reduce paged-cache reconstruction.",
+    )
     args = parser.parse_args()
     if args.backend_run:
         if args.backend is None or args.child_output is None:
