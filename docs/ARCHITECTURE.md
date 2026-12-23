@@ -209,10 +209,11 @@ index.
 Prefix entries are namespaced. `PagedKVCache` defaults to the `default`
 namespace for compatibility, while `PrefillDecodeScheduler.submit` carries a
 request namespace through lookup, allocation, and registration. The API uses
-the OpenAI `user` field when present and otherwise uses the service default.
-This is a cache-isolation boundary, not an authentication mechanism: a
-production deployment must derive the namespace from a trusted authenticated
-tenant identity rather than an arbitrary client-controlled value. Prefixes are
+the configured `namespace_resolver` hook when present; otherwise it uses the
+service default. The OpenAI `user` field is intentionally ignored for cache
+identity because it is client-controlled. This is a cache-isolation boundary,
+not an authentication mechanism: production deployments must derive the
+resolver result from a trusted authenticated tenant identity. Prefixes are
 never reused across namespaces, even when token tuples are identical.
 
 **Memory Layout:**
