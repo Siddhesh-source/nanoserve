@@ -206,6 +206,15 @@ reserves private blocks for the remainder. After successful prefill,
 copies it first, so one request cannot corrupt another request or the prefix
 index.
 
+Prefix entries are namespaced. `PagedKVCache` defaults to the `default`
+namespace for compatibility, while `PrefillDecodeScheduler.submit` carries a
+request namespace through lookup, allocation, and registration. The API uses
+the OpenAI `user` field when present and otherwise uses the service default.
+This is a cache-isolation boundary, not an authentication mechanism: a
+production deployment must derive the namespace from a trusted authenticated
+tenant identity rather than an arbitrary client-controlled value. Prefixes are
+never reused across namespaces, even when token tuples are identical.
+
 **Memory Layout:**
 ```
 Block: [16 tokens x hidden_dim x num_layers x (K, V)]

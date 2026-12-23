@@ -18,6 +18,7 @@ class _Request:
     prompt_tokens: Tuple[int, ...]
     max_new_tokens: int
     eos_token_id: Optional[int]
+    namespace: str
     enqueued_at: float
     sampler: Optional[Sampler] = None
     phase: RequestPhase = RequestPhase.WAITING
@@ -118,6 +119,7 @@ class PrefillDecodeScheduler:
         eos_token_id: Optional[int] = None,
         enqueued_at: Optional[float] = None,
         sampler: Optional[Sampler] = None,
+        namespace: str = "default",
     ) -> str:
         """Queue an inference request without allocating cache blocks yet.
 
@@ -133,6 +135,9 @@ class PrefillDecodeScheduler:
             raise ValueError("prompt_tokens must not be empty")
         if any(not isinstance(token, int) for token in prompt):
             raise TypeError("prompt_tokens must contain only integers")
+        if not isinstance(namespace, str) or not namespace.strip():
+            raise ValueError("namespace must be a non-empty string")
+        namespace = namespace.strip()
         resolved_id = request_id or self._new_request_id()
         if not resolved_id or resolved_id in self._all_ids():
             raise ValueError(f"Request ID is invalid or already exists: {resolved_id}")
@@ -142,6 +147,7 @@ class PrefillDecodeScheduler:
                 prompt_tokens=prompt,
                 max_new_tokens=max_new_tokens,
                 eos_token_id=eos_token_id,
+                namespace=namespace,
                 enqueued_at=perf_counter() if enqueued_at is None else enqueued_at,
                 sampler=sampler,
             )
@@ -203,6 +209,7 @@ class PrefillDecodeScheduler:
         request = self._find_request(request_id)
         return {
             "request_id": request.request_id,
+            "namespace": request.namespace,
             "phase": request.phase.value,
             "prompt_tokens": request.prompt_tokens,
             "generated_tokens": tuple(request.generated_tokens),
@@ -333,12 +340,13 @@ class PrefillDecodeScheduler:
                 remaining.append(request)
                 continue
             try:
-                prefix_length = self.cache.match_prefix(request.prompt_tokens)
+                prefix_length = self.cache.match_prefix(request.prompt_tokens, request.namespace)
                 self.cache.allocate_sequence(
                     request.request_id,
                     prefix_length,
                     reserved_tokens=len(request.prompt_tokens) + request.max_new_tokens,
                     prefix_tokens=request.prompt_tokens,
+                    namespace=request.namespace,
                 )
             except CacheCapacityError:
                 remaining.append(request)
@@ -474,7 +482,9 @@ class PrefillDecodeScheduler:
             if current_request.prefill_position == len(current_request.prompt_tokens):
                 current_request.phase = RequestPhase.DECODE
                 self.cache.register_prefix(
-                    current_request.request_id, current_request.prompt_tokens
+                    current_request.request_id,
+                    current_request.prompt_tokens,
+                    current_request.namespace,
                 )
         return processed
 

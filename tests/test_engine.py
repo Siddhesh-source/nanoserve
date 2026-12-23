@@ -458,6 +458,19 @@ def test_capacity_blocks_admission_without_corrupting_waiting_queue() -> None:
     assert scheduler.get_request(second)["phase"] == RequestPhase.WAITING.value
 
 
+def test_scheduler_propagates_namespace_to_prefix_cache() -> None:
+    """Scheduler admission and prefix registration retain the request namespace."""
+
+    scheduler = make_scheduler()
+    request_id = scheduler.submit((1, 2, 3, 4), 1, request_id="tenant-a", namespace="tenant-a")
+    scheduler.step(FakeBackend())
+    scheduler.step(FakeBackend())
+
+    assert scheduler.get_request(request_id)["namespace"] == "tenant-a"
+    assert scheduler.cache.match_prefix((1, 2, 3, 4), namespace="tenant-a") == 4
+    assert scheduler.cache.match_prefix((1, 2, 3, 4), namespace="tenant-b") == 0
+
+
 def test_retained_model_past_budget_blocks_and_releases_fifo_admission() -> None:
     """Model-side reservations constrain admission and release on completion."""
 
