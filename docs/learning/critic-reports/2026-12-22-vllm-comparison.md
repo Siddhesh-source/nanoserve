@@ -18,13 +18,16 @@ run, optional dependency behavior, and comparison documentation.
 - NanoServe local smoke cases completed with cleanup checks passing.
 - Invalid backend names are rejected before spawning a process.
 
-## Open concern
+## Findings from the completed matrix
 
-The actual vLLM head-to-head matrix is not yet measured because vLLM requires a
-Linux CUDA environment unavailable on the local Windows machine. The benchmark
-page labels this explicitly and provides the Kaggle command.
+The Kaggle T4 matrix completed with three repetitions after one warmup at
+concurrency 1, 4, 16, and 32. NanoServe reached 69.2%, 34.6%, 26.8%, and
+22.4% of vLLM throughput respectively. NanoServe cleanup passed in every row.
+The vLLM memory counter reported 0 MB because its allocator was not visible to
+Torch's counter, so that field is explicitly rejected as invalid evidence.
 
 ## Verdict
 
-**PASS WITH CONCERN.** The harness is ready and locally validated, but the
-phase's comparative result is pending a Linux CUDA execution.
+**PASS WITH CONCERN.** The comparative phase is complete with reproducible T4
+throughput evidence. The next optimization target is NanoServe's high-
+concurrency batching/decode path; vLLM memory remains unmeasured.
