@@ -12,6 +12,14 @@ facts. Retrying the same kernel would not improve the evidence. A larger log
 stream alone could flood Kaggle output, so the selected design emits a compact
 startup record and preserves a bounded full failure tail.
 
+The first instrumented Kaggle run found a second root cause: the base image
+resolved Transformers 5.20.2, but NanoServe's adapter is tested against 4.41.2
+and supplies legacy tuple `past_key_values`. Transformers 5.20.2's Llama path
+requires a Cache object and called `get_query_offset` on that tuple. Installing
+the supported Transformers version in the runner is the smallest safe fix;
+rewriting the adapter for two cache APIs would expand the phase before the
+benchmark has valid baseline evidence.
+
 ## Implemented improvement
 
 `benchmarks/compare_vllm.py` now:
@@ -33,3 +41,9 @@ longer masks the child root cause. The focused tests and full suite passed.
 Promote the diagnostics and submit one new Kaggle version only after the local
 verification gate. The remote benchmark remains pending because no valid
 NanoServe-versus-vLLM measurement exists yet.
+
+## Next experiment
+
+Pin `transformers==4.41.2` in the NanoServe-only Kaggle smoke runner, keep vLLM
+uninstalled during that smoke, and require exit code zero before submitting the
+full comparison matrix.

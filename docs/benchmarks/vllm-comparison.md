@@ -54,6 +54,14 @@ when a dependency emits excessive output. This prevents a failed run from
 flooding notebook logs while retaining the exception that identifies the root
 cause.
 
+The Kaggle runner must install the supported Transformers compatibility window
+before importing NanoServe. Kaggle's base image currently provides a newer
+Transformers release whose Llama implementation expects a modern `Cache` object
+with `get_query_offset`; NanoServe's tested adapter intentionally uses the
+legacy tuple cache format from Transformers 4.41.2. The runner therefore pins
+`transformers==4.41.2` and does not install vLLM for the NanoServe-only smoke
+stage.
+
 ## Metrics and limitations
 
 NanoServe reports scheduler event p95 TTFT, p95 inter-token latency, generated

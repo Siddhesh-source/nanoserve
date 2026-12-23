@@ -13,6 +13,12 @@ exception prefixes. Traceback frames, runtime versions, and the exact command
 were unavailable, so dependency and environment failures could not be separated
 from benchmark logic failures.
 
+The first instrumented Kaggle run supplied the missing evidence: Kaggle's base
+image had Transformers 5.20.2, while NanoServe's supported window is 4.41.2.
+The Llama forward path called `get_query_offset` on NanoServe's legacy tuple
+cache and failed before decode. This is dependency drift, not a GPU allocation
+or weight-loading failure.
+
 ## Review result
 
 - The parent now preserves bounded stdout and stderr, the command, and exit code.
@@ -20,6 +26,7 @@ from benchmark logic failures.
 - A regression test proves the complete traceback survives parent formatting.
 - A second test proves excessive child output is bounded without losing context.
 - The real CLI reproduction exposes the local missing-vLLM traceback correctly.
+- The Kaggle traceback identifies the Transformers cache API mismatch.
 
 ## Verification
 
@@ -30,6 +37,6 @@ from benchmark logic failures.
 
 ## Decision
 
-**PASS.** The next Kaggle run is diagnostically actionable. No benchmark result
-will be interpreted until the run records its runtime line and completes the
-same-model matrix.
+**PASS WITH FOLLOW-UP.** The diagnostic instrumentation worked. The Kaggle
+runner must pin Transformers 4.41.2, then the NanoServe smoke must pass before
+the same-model comparison matrix is submitted.
