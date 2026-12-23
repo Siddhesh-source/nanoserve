@@ -31,7 +31,21 @@ fabricate a zero. Full local verification passed: 234 tests, 8 skipped, and
 
 ## Promotion gate
 
-The Linux Kaggle comparison must return non-null `peak_process_gpu_memory_mb`
-for both backends with `process_memory_source=NVML process tree`. The run is
-currently queued. Until it completes, the allocator-aware blocker remains open
-and no memory-efficiency claim is promoted.
+The Linux Kaggle comparison returned non-null
+`peak_process_gpu_memory_mb` for both backends with
+`process_memory_source=NVML process tree`:
+
+| Concurrent | NanoServe MiB | vLLM MiB |
+|---:|---:|---:|
+| 1 | 2,342 | 12,496 |
+| 4 | 2,346 | 12,496 |
+| 16 | 2,384 | 12,498 |
+| 32 | 2,420 | 12,498 |
+
+The blocker is resolved for the Kaggle T4 comparison. These are process-level
+GPU residency values, including allocator reservations. vLLM's near-constant
+12.5 GiB is not an incremental per-request KV measurement and is documented
+with that limitation.
+
+**Promotion decision: PASS.** Keep the NVML field as the comparison memory
+metric and retain null-on-unavailable behavior on platforms such as Windows.

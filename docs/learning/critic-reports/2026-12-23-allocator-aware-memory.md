@@ -14,8 +14,8 @@ the NanoServe/vLLM row schema, and local Windows CUDA behavior.
 - Sampling runs during each timed cell and records the source explicitly.
 - NVML records with `usedGpuMemory=None` are treated as unavailable, not zero.
   This was confirmed on the local Windows RTX 3050.
-- The Linux Kaggle run is required to validate non-null vLLM values and remains
-  queued at the time of this report.
+- The Linux Kaggle run returned non-null values for every NanoServe and vLLM
+  row, with `process_memory_source=NVML process tree`.
 
 ## Verification
 
@@ -24,8 +24,11 @@ the NanoServe/vLLM row schema, and local Windows CUDA behavior.
 - Black and flake8 passed.
 - Local CUDA probe correctly returned `available=false` and `peak_mb=null`
   under Windows NVML's hidden per-process usage.
+- Kaggle T4 matrix: NanoServe process peak 2,342-2,420 MiB; vLLM process peak
+  12,496-12,498 MiB; all four concurrency levels had valid NVML sources.
 
 ## Verdict
 
-**PASS WITH OPEN FOLLOW-UP.** The measurement path is safe and locally tested;
-Linux validation is pending. No vLLM memory claim is made yet.
+**PASS.** The measurement path is safe, locally tested, and validated on Linux
+Kaggle for both backends. The reported values are process-level residency,
+including allocator reservations, not incremental per-request KV cost.
