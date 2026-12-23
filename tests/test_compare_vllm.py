@@ -2,6 +2,7 @@
 
 import argparse
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,3 +90,65 @@ def test_child_failure_detail_bounds_untrusted_output() -> None:
     assert "Command: python -m benchmarks.compare_vllm" in detail
     assert len(detail) < 12_500
     assert "diagnostic output truncated" in detail
+
+
+def test_process_memory_sampler_reports_peak_from_nvml(monkeypatch) -> None:
+    """The sampler exposes driver-level memory without relying on Torch's allocator."""
+
+    samples = iter((10 * 2**20, 14 * 2**20, 12 * 2**20))
+    monkeypatch.setattr(compare_vllm, "_nvml_process_memory_bytes", lambda: next(samples))
+    sampler = compare_vllm._ProcessMemorySampler()
+    sampler._sample()
+    sampler._sample()
+    sampler._sample()
+
+    assert sampler.available is True
+    assert sampler.peak_memory_mb == 14.0
+
+
+def test_process_memory_sampler_is_explicitly_unavailable(monkeypatch) -> None:
+    """Missing NVML must remain None rather than becoming a misleading zero."""
+
+    monkeypatch.setattr(compare_vllm, "_nvml_process_memory_bytes", lambda: None)
+    sampler = compare_vllm._ProcessMemorySampler()
+    sampler._sample()
+
+    assert sampler.available is False
+    assert sampler.peak_memory_mb is None
+
+
+def test_nvml_process_memory_returns_none_when_driver_hides_usage(monkeypatch) -> None:
+    """NVML process IDs without usage bytes are not valid memory evidence."""
+
+    class FakeNvml:
+        NVMLError = RuntimeError
+
+        @staticmethod
+        def nvmlInit():
+            return None
+
+        @staticmethod
+        def nvmlDeviceGetHandleByIndex(_index):
+            return object()
+
+        @staticmethod
+        def nvmlDeviceGetComputeRunningProcesses_v2(_handle):
+            return [SimpleNamespace(pid=compare_vllm.os.getpid(), usedGpuMemory=None)]
+
+    monkeypatch.setitem(compare_vllm.sys.modules, "pynvml", FakeNvml)
+    monkeypatch.setattr(compare_vllm.torch.cuda, "current_device", lambda: 0)
+
+    assert compare_vllm._nvml_process_memory_bytes() is None
+
+
+def test_process_tree_pids_always_includes_current_process(monkeypatch) -> None:
+    """The root benchmark process is included even when psutil is unavailable."""
+
+    monkeypatch.setattr(compare_vllm.os, "getpid", lambda: 1234)
+    monkeypatch.setitem(
+        compare_vllm.sys.modules,
+        "psutil",
+        SimpleNamespace(Process=lambda: SimpleNamespace(children=lambda recursive: [])),
+    )
+
+    assert 1234 in compare_vllm._process_tree_pids()
