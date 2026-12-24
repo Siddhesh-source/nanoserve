@@ -36,9 +36,7 @@ def main() -> None:
         cwd=project,
         check=True,
     )
-    subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--quiet", "vllm"], check=True
-    )
+    subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "vllm"], check=True)
     command = [
         sys.executable,
         "-m",
@@ -58,13 +56,14 @@ def main() -> None:
         "--gpu-memory-utilization",
         "0.85",
         "--reuse-model-past",
+        "--append-model-past",
         "--profile-stages",
         "--output",
-        "results/vllm_comparison_phase21",
+        "results/vllm_comparison_phase22",
     ]
     print("COMMAND", " ".join(command), flush=True)
     result = subprocess.run(command, cwd=project, check=False)
-    for path in (project / "results").glob("vllm_comparison_phase19.*"):
+    for path in (project / "results").glob("vllm_comparison_phase22.*"):
         print("ARTIFACT", path, flush=True)
     raise SystemExit(result.returncode)
 

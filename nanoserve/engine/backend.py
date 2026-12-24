@@ -18,6 +18,62 @@ from ..speculative import LegacyPast, speculative_generate_with_cache
 from .types import ModelBatchItem, SpeculativeDecodeResult
 
 
+class _RetainedPast:
+    """Preallocated per-request model KV storage for append-only decode."""
+
+    def __init__(self, past: LegacyPast, capacity: int) -> None:
+        length = past[0][0].shape[2]
+        if capacity < length:
+            raise ValueError("retained KV capacity cannot be smaller than its current length")
+        self.length = length
+        self.capacity = capacity
+        layers = []
+        for keys, values in past:
+            key_buffer = torch.empty(
+                (*keys.shape[:2], capacity, keys.shape[3]), dtype=keys.dtype, device=keys.device
+            )
+            value_buffer = torch.empty_like(key_buffer)
+            key_buffer[:, :, :length, :].copy_(keys)
+            value_buffer[:, :, :length, :].copy_(values)
+            layers.append((key_buffer, value_buffer))
+        self.layers: LegacyPast = tuple(layers)
+
+    def view(self) -> LegacyPast:
+        """Return the active prefix without copying the preallocated buffers."""
+
+        return tuple(
+            (keys[:, :, : self.length, :], values[:, :, : self.length, :])
+            for keys, values in self.layers
+        )
+
+    def append(self, past: LegacyPast, position: int) -> None:
+        """Append one or more current-token K/V tensors in place."""
+
+        token_count = past[0][0].shape[2]
+        if position != self.length or position + token_count > self.capacity:
+            raise ValueError("retained KV append is not contiguous or exceeds capacity")
+        for (target_keys, target_values), (keys, values) in zip(self.layers, past):
+            target_keys[:, :, position : position + token_count, :].copy_(keys)
+            target_values[:, :, position : position + token_count, :].copy_(values)
+        self.length += token_count
+
+    @property
+    def allocated_bytes(self) -> int:
+        """Return bytes occupied by the allocated buffers, including unused capacity."""
+
+        return sum(
+            tensor.numel() * tensor.element_size() for layer in self.layers for tensor in layer
+        )
+
+    def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Expose active layers for compatibility with legacy test/debug access."""
+
+        return self.view()[index]
+
+    def __iter__(self) -> Iterator[Tuple[torch.Tensor, torch.Tensor]]:
+        return iter(self.view())
+
+
 class HuggingFaceBackend:
     """Correctness-first Hugging Face backend for the integrated scheduler.
 
@@ -36,6 +92,7 @@ class HuggingFaceBackend:
         draft_model: Optional[Any] = None,
         direct_speculative_kv: bool = True,
         reuse_model_past: bool = False,
+        append_model_past: bool = False,
         profile_stages: bool = False,
     ) -> None:
         self.model = model
@@ -46,10 +103,11 @@ class HuggingFaceBackend:
         self.draft_model = draft_model
         self.direct_speculative_kv = direct_speculative_kv
         self.reuse_model_past = reuse_model_past
+        self.append_model_past = append_model_past
         self.profile_stages = profile_stages
         self._stage_seconds: Dict[str, float] = {}
         self._fresh_prefill_requests: set[str] = set()
-        self._model_past: Dict[str, LegacyPast] = {}
+        self._model_past: Dict[str, LegacyPast | _RetainedPast] = {}
         self._retained_model_past_evictions = 0
         self._pending_speculative: Dict[
             str, Optional[Tuple[ModelBatchItem, Tuple[int, ...], LegacyPast]]
@@ -65,9 +123,14 @@ class HuggingFaceBackend:
     def retained_model_past_bytes(self) -> int:
         """Return bytes occupied by the retained per-request model KV mirror."""
 
+        return sum(self._retained_past_bytes(past) for past in self._model_past.values())
+
+    @staticmethod
+    def _retained_past_bytes(past: LegacyPast | _RetainedPast) -> int:
+        if isinstance(past, _RetainedPast):
+            return past.allocated_bytes
         return sum(
             tensor.numel() * tensor.element_size()
-            for past in self._model_past.values()
             for keys, values in past
             for tensor in (keys, values)
         )
@@ -89,6 +152,12 @@ class HuggingFaceBackend:
         """Return whether this backend keeps a model-side KV mirror per request."""
 
         return self.reuse_model_past
+
+    @property
+    def preallocates_retained_model_past(self) -> bool:
+        """Return whether retained model KV allocates the admitted maximum upfront."""
+
+        return self.reuse_model_past and self.append_model_past
 
     @property
     def stage_metrics(self) -> Mapping[str, float]:
@@ -170,6 +239,11 @@ class HuggingFaceBackend:
             (
                 max(0, item.sequence_length - 1)
                 if item.request_id in first_decode
+                and not (
+                    self.reuse_model_past
+                    and self.append_model_past
+                    and item.request_id in self._model_past
+                )
                 else item.sequence_length
             )
             for item in batch
@@ -178,7 +252,8 @@ class HuggingFaceBackend:
             if self.reuse_model_past:
                 past_by_request = []
                 for item, length in zip(batch, past_lengths):
-                    past = self._model_past.get(item.request_id)
+                    retained = self._model_past.get(item.request_id)
+                    past = retained.view() if isinstance(retained, _RetainedPast) else retained
                     if past is None:
                         past = self._past_batch_from_cache((item,), (length,))[0]
                     else:
@@ -224,8 +299,27 @@ class HuggingFaceBackend:
         if self.reuse_model_past:
             with self._measure_stage("cache_compaction"):
                 for row, item in enumerate(batch):
-                    compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
-                    self._model_past[item.request_id] = compact_past
+                    current = tuple(
+                        (
+                            keys[row : row + 1, :, max_length : max_length + 1, :],
+                            values[row : row + 1, :, max_length : max_length + 1, :],
+                        )
+                        for keys, values in legacy_past
+                    )
+                    retained = self._model_past.get(item.request_id)
+                    if isinstance(retained, _RetainedPast):
+                        retained.append(current, lengths[row])
+                    else:
+                        compact_past = self._compact_past(
+                            legacy_past, row, lengths[row], max_length
+                        )
+                        if self.append_model_past:
+                            capacity = lengths[row] + 1 + item.remaining_tokens
+                            self._model_past[item.request_id] = _RetainedPast(
+                                compact_past, capacity
+                            )
+                        else:
+                            self._model_past[item.request_id] = compact_past
         with self._measure_stage("cache_write"):
             sequence_ids = tuple(item.request_id for item in batch)
             start_positions = tuple(item.sequence_length for item in batch)
@@ -627,7 +721,7 @@ class HuggingFaceBackend:
             legacy_past = self._as_legacy_past(outputs.past_key_values)
             self._write_new_kv(item, legacy_past, len(item.token_ids))
             if self.reuse_model_past:
-                self._model_past[item.request_id] = legacy_past
+                self._store_model_past(item, legacy_past)
             return
 
         past_by_request = self._past_batch_from_cache(batch)
@@ -672,7 +766,17 @@ class HuggingFaceBackend:
             )
             self._write_new_kv(item, row_past, len(item.token_ids))
             if self.reuse_model_past:
-                self._model_past[item.request_id] = row_past
+                self._store_model_past(item, row_past)
+
+    def _store_model_past(self, item: ModelBatchItem, past: LegacyPast) -> None:
+        """Store model KV using either legacy tensors or append-only capacity."""
+
+        if not self.append_model_past:
+            self._model_past[item.request_id] = past
+            return
+        length = past[0][0].shape[2]
+        capacity = length + item.remaining_tokens
+        self._model_past[item.request_id] = _RetainedPast(past, capacity)
 
     @staticmethod
     def _as_legacy_past(

@@ -717,6 +717,35 @@ def test_backend_reuses_model_past_and_releases_the_duplicate_state(
     assert "request" not in backend._model_past
 
 
+def test_backend_append_model_past_updates_preallocated_state(monkeypatch) -> None:
+    """Append-only retained KV grows by one token without full-past replacement."""
+
+    cache = PagedKVCache(KVCacheConfig(8, 4, 1, 1, 2, dtype=torch.float32))
+    cache.allocate_sequence("request", reserved_tokens=4)
+    cache.append_tokens("request", 2)
+    backend = HuggingFaceBackend(
+        FakeModelWrapper(), cache, reuse_model_past=True, append_model_past=True
+    )
+    backend.prefill(
+        (
+            ModelBatchItem(
+                "request", (1, 2), cache.get_block_table("request"), 0, remaining_tokens=2
+            ),
+        )
+    )
+    retained = backend._model_past["request"]
+    assert retained[0][0].shape[2] == 2
+    assert backend.preallocates_retained_model_past is True
+
+    cache.append_tokens("request", 1)
+    backend.decode((ModelBatchItem("request", (2,), cache.get_block_table("request"), 2),))
+
+    assert retained[0][0].shape[2] == 3
+    assert backend.retained_model_past_bytes > 3 * 1 * 1 * 2 * 2 * 4
+    backend.release("request")
+    assert backend.retained_model_past_requests == 0
+
+
 def test_backend_reports_retained_model_past_bytes_and_request_count() -> None:
     """Capacity instrumentation reflects retained tensors and release cleanup."""
 

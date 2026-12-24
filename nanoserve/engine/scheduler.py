@@ -707,7 +707,9 @@ class PrefillDecodeScheduler:
                 raise TypeError(
                     "incremental retained model past requires live mirror eviction support"
                 )
-        if self._uses_worst_case_retained_reservation():
+        if getattr(self._backend, "preallocates_retained_model_past", False):
+            token_count = len(request.prompt_tokens) + request.max_new_tokens
+        elif self._uses_worst_case_retained_reservation():
             token_count = len(request.prompt_tokens) + request.max_new_tokens
         elif for_admission:
             token_count = len(request.prompt_tokens) + 1
