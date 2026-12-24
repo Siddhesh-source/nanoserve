@@ -124,6 +124,27 @@ the preinstalled environment to its supported Torch stack. Both backends ran
 in that same environment, so throughput is comparable for this run, but the
 result is not a claim about NanoServe's pinned production dependency matrix.
 
+## Phase 19 CUDA rerun: vectorized decode mask
+
+The Phase 19 optimization was rerun on a Kaggle Tesla T4 using the same model,
+prompt generator, output limit, warmup count, repetitions, and retained-past
+option. The run used Python 3.13.16, Torch 2.14.0, Transformers 5.20.2,
+vLLM 0.35.0, and CUDA 13.0. Medians across three repetitions were:
+
+| Concurrent requests | NanoServe tok/s | vLLM tok/s | NanoServe / vLLM | NanoServe p95 TTFT | NanoServe p95 inter-token | NanoServe process peak MiB | Cleanup |
+|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 1 | 29.50 | 39.79 | 74.1% | 69.99 ms | 30.84 ms | 2,342 | pass |
+| 4 | 59.80 | 131.30 | 45.5% | 199.30 ms | 52.35 ms | 2,346 | pass |
+| 16 | 118.48 | 329.60 | 35.9% | 400.99 ms | 98.28 ms | 2,384 | pass |
+| 32 | 138.42 | 433.53 | 31.9% | 676.33 ms | 170.55 ms | 2,420 | pass |
+
+Interpretation: the mask optimization is correct but does not materially move
+end-to-end serving throughput. The single-request ratio exceeds the target,
+but concurrency 4/16/32 remains below 50%. The dominant remaining issue is
+therefore model batching/decode execution and cache/backend overhead, not mask
+construction. This is a no-go for promoting the global target and a concrete
+signal to profile the next serving stage.
+
 ## Optimization gate: retained model KV state
 
 The baseline exposed repeated paged-cache reconstruction and Transformers cache
