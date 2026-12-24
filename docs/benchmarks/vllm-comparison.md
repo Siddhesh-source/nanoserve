@@ -247,6 +247,23 @@ These synchronized stage values are diagnostic; throughput ratios come from
 the same controlled real-model run. The 50% high-concurrency target remains
 open.
 
+## Phase 22 CUDA result: append-only retained model past
+
+The append-only experiment used the same TinyLlama/T4 matrix with
+`--append-model-past`. It preallocated retained KV capacity and appended each
+new token in place:
+
+| Concurrent requests | NanoServe tok/s | vLLM tok/s | NanoServe / vLLM | Compaction ms | Cache write ms | Cleanup |
+|---:|---:|---:|---:|---:|---:|:---:|
+| 1 | 27.07 | 42.11 | 64.3% | 7.66 | 30.57 | pass |
+| 4 | 62.19 | 140.09 | 44.4% | 28.30 | 30.83 | pass |
+| 16 | 136.73 | 306.24 | 44.6% | 120.94 | 32.49 | pass |
+| 32 | 168.87 | 405.62 | 41.6% | 225.92 | 37.00 | pass |
+
+Decision: no-go for promotion. The path preserved cleanup but did not improve
+integrated throughput and was below Phase 21 at every high-concurrency point.
+It remains an explicit opt-in experiment, not a default policy.
+
 ## Phase 21 CUDA result: batched paged-KV writes
 
 The Phase 21 Kaggle run used the same TinyLlama/T4 matrix, retained model past,
