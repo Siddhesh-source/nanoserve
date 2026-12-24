@@ -221,12 +221,34 @@ class HuggingFaceBackend:
                     for row, item in enumerate(batch)
                 ]
             )
-        with self._measure_stage("cache_write"):
-            for row, item in enumerate(batch):
-                compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
-                self._write_new_kv(item, compact_past, 1)
-                if self.reuse_model_past:
+        if self.reuse_model_past:
+            with self._measure_stage("cache_compaction"):
+                for row, item in enumerate(batch):
+                    compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
                     self._model_past[item.request_id] = compact_past
+        with self._measure_stage("cache_write"):
+            sequence_ids = tuple(item.request_id for item in batch)
+            start_positions = tuple(item.sequence_length for item in batch)
+            for layer_idx, (keys, values) in enumerate(legacy_past):
+                key_batch = (
+                    keys[:, :, max_length : max_length + 1, :]
+                    .transpose(1, 2)
+                    .contiguous()
+                    .to(dtype=self.cache.config.dtype)
+                )
+                value_batch = (
+                    values[:, :, max_length : max_length + 1, :]
+                    .transpose(1, 2)
+                    .contiguous()
+                    .to(dtype=self.cache.config.dtype)
+                )
+                self.cache.write_batch(
+                    sequence_ids,
+                    layer_idx,
+                    start_positions,
+                    key_batch,
+                    value_batch,
+                )
         self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
         return {item.request_id: int(sampled_tokens[row].item()) for row, item in enumerate(batch)}
 

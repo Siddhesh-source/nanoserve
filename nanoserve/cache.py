@@ -322,6 +322,55 @@ class PagedKVCache:
             self._keys[layer_idx, physical_block, slot].copy_(keys[offset])
             self._values[layer_idx, physical_block, slot].copy_(values[offset])
 
+    def write_batch(
+        self,
+        sequence_ids: Tuple[str, ...],
+        layer_idx: int,
+        start_positions: Tuple[int, ...],
+        keys: torch.Tensor,
+        values: torch.Tensor,
+    ) -> None:
+        """Write one equal-length KV span for several sequences in one dispatch.
+
+        ``keys`` and ``values`` have shape ``(batch, tokens, kv_heads, head_dim)``.
+        Sequence ownership and copy-on-write are validated before the indexed
+        device write, so shared prefix blocks remain isolated.
+        """
+
+        self._validate_layer(layer_idx)
+        if len(sequence_ids) != len(start_positions):
+            raise ValueError("sequence_ids and start_positions must have equal length")
+        if keys.shape != values.shape or keys.ndim != 4:
+            raise ValueError(
+                "batched KV tensors must have shape (batch, tokens, kv_heads, head_dim)"
+            )
+        expected_tail = (self.config.num_kv_heads, self.config.head_dim)
+        if tuple(keys.shape[2:]) != expected_tail or keys.shape[0] != len(sequence_ids):
+            raise ValueError("batched KV tensors do not match the cache configuration")
+        token_count = keys.shape[1]
+        if token_count == 0:
+            return
+
+        physical_blocks = []
+        slots = []
+        for sequence_id, start_position in zip(sequence_ids, start_positions):
+            state = self._get_state(sequence_id)
+            if not isinstance(start_position, int) or start_position < 0:
+                raise ValueError("start positions must be non-negative integers")
+            if start_position + token_count > state.num_tokens:
+                raise ValueError("batched write range exceeds a sequence token count")
+            for offset in range(token_count):
+                block_index, slot = divmod(start_position + offset, self.config.block_size)
+                physical_blocks.append(self._ensure_writable_block(state, block_index))
+                slots.append(slot)
+
+        block_indices = torch.tensor(physical_blocks, dtype=torch.long, device=self.config.device)
+        slot_indices = torch.tensor(slots, dtype=torch.long, device=self.config.device)
+        flat_keys = keys.reshape(-1, self.config.num_kv_heads, self.config.head_dim)
+        flat_values = values.reshape(-1, self.config.num_kv_heads, self.config.head_dim)
+        self._keys[layer_idx].index_put_((block_indices, slot_indices), flat_keys)
+        self._values[layer_idx].index_put_((block_indices, slot_indices), flat_values)
+
     def read(
         self, sequence_id: str, layer_idx: int, num_tokens: int | None = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:

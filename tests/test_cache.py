@@ -122,6 +122,24 @@ def test_read_batch_equal_lengths_preserves_contiguous_rows(cache: PagedKVCache)
     assert torch.equal(values[1], second_keys + 1)
 
 
+def test_write_batch_matches_scalar_writes(cache: PagedKVCache) -> None:
+    """Batched writes preserve logical values across block boundaries."""
+
+    cache.allocate_sequence("first", num_tokens=6)
+    cache.allocate_sequence("second", num_tokens=6)
+    keys = torch.arange(36, dtype=torch.float32).reshape(2, 3, 2, 3)
+    values = keys + 100
+
+    cache.write_batch(("first", "second"), 0, (1, 2), keys, values)
+
+    first_keys, first_values = cache.read("first", 0)
+    second_keys, second_values = cache.read("second", 0)
+    assert torch.equal(first_keys[1:4], keys[0])
+    assert torch.equal(first_values[1:4], values[0])
+    assert torch.equal(second_keys[2:5], keys[1])
+    assert torch.equal(second_values[2:5], values[1])
+
+
 def test_gather_blocks_preserves_physical_block_layout(cache: PagedKVCache) -> None:
     """Direct attention receives blocks in table order without compacting them."""
 

@@ -60,7 +60,7 @@ def main() -> None:
         "--reuse-model-past",
         "--profile-stages",
         "--output",
-        "results/vllm_comparison_phase20",
+        "results/vllm_comparison_phase21",
     ]
     print("COMMAND", " ".join(command), flush=True)
     result = subprocess.run(command, cwd=project, check=False)
