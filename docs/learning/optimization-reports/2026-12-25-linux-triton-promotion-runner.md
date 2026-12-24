@@ -28,3 +28,11 @@ the remote-GPU rule because the external dependency blocker is diagnosed,
 the exact command is scripted, and the local correctness gate is green. If the
 remote result misses the target, do not resubmit immediately; perform root
 cause analysis and record the result first.
+
+## Submission status
+
+The tested revision was pushed as commit `9c48aca`. Submission was attempted
+with the installed Kaggle CLI, but authentication failed because neither
+`KAGGLE_API_TOKEN` nor `C:\Users\LENOVO\.kaggle\kaggle.json` is present. No
+kernel was submitted and no GPU time was consumed. Provide Kaggle credentials,
+then rerun the exact scripted command.
