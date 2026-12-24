@@ -58,8 +58,9 @@ def main() -> None:
         "--gpu-memory-utilization",
         "0.85",
         "--reuse-model-past",
+        "--profile-stages",
         "--output",
-        "results/vllm_comparison_phase19",
+        "results/vllm_comparison_phase20",
     ]
     print("COMMAND", " ".join(command), flush=True)
     result = subprocess.run(command, cwd=project, check=False)

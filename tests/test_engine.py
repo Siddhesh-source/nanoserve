@@ -65,6 +65,19 @@ def test_backend_rejects_unknown_cache_container() -> None:
         HuggingFaceBackend._as_legacy_past(object())
 
 
+def test_backend_stage_profiler_records_named_stage(monkeypatch) -> None:
+    """Stage profiling records timing without requiring CUDA hardware."""
+
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache, profile_stages=True)
+    monkeypatch.setattr(backend, "profile_stages", True)
+
+    with backend._measure_stage("decode_forward"):
+        pass
+
+    assert backend.stage_metrics["decode_forward"] >= 0.0
+
+
 class FakeBackend:
     """Small backend that records batches and emits deterministic tokens."""
 
@@ -143,9 +156,7 @@ class FakeCausalLM:
         self.past_lengths.append(past_length)
         total_length = past_length + input_ids.shape[1]
         batch_size = input_ids.shape[0]
-        key = torch.arange(total_length * 2, dtype=torch.float32).reshape(
-            1, 1, total_length, 2
-        )
+        key = torch.arange(total_length * 2, dtype=torch.float32).reshape(1, 1, total_length, 2)
         key = key.expand(batch_size, -1, -1, -1).contiguous()
         value = key + 100
         logits = torch.zeros((batch_size, input_ids.shape[1], 4), dtype=torch.float32)
@@ -209,9 +220,7 @@ def test_fair_prefill_prevents_short_request_starvation() -> None:
         "short",
     ]
     assert insertion_result.completed == ()
-    assert [item.request_id for item in insertion_backend.prefill_batches[0]] == [
-        "long"
-    ]
+    assert [item.request_id for item in insertion_backend.prefill_batches[0]] == ["long"]
 
 
 def test_adaptive_prefill_isolates_short_request_before_long_prompt() -> None:
@@ -288,9 +297,7 @@ def test_slo_adaptive_rejects_invalid_policy_controls() -> None:
 
     cache = PagedKVCache(KVCacheConfig(16, 4, 1, 1, 2))
     with pytest.raises(ValueError, match="adaptive_slo_wait_steps"):
-        PrefillDecodeScheduler(
-            cache, 2, prefill_policy="slo_adaptive", adaptive_slo_wait_steps=-1
-        )
+        PrefillDecodeScheduler(cache, 2, prefill_policy="slo_adaptive", adaptive_slo_wait_steps=-1)
     with pytest.raises(ValueError, match="adaptive_slo_max_concurrency"):
         PrefillDecodeScheduler(
             cache, 2, prefill_policy="slo_adaptive", adaptive_slo_max_concurrency=0
@@ -468,9 +475,7 @@ def test_scheduler_propagates_namespace_to_prefix_cache() -> None:
     """Scheduler admission and prefix registration retain the request namespace."""
 
     scheduler = make_scheduler()
-    request_id = scheduler.submit(
-        (1, 2, 3, 4), 1, request_id="tenant-a", namespace="tenant-a"
-    )
+    request_id = scheduler.submit((1, 2, 3, 4), 1, request_id="tenant-a", namespace="tenant-a")
     scheduler.step(FakeBackend())
     scheduler.step(FakeBackend())
 
@@ -640,9 +645,7 @@ def test_backend_speculative_decode_rejects_missing_context_before_model_call() 
     """Speculative verification must not create pending state without full context."""
 
     cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2))
-    backend = HuggingFaceBackend(
-        FakeModelWrapper(), cache, draft_model=FakeModelWrapper()
-    )
+    backend = HuggingFaceBackend(FakeModelWrapper(), cache, draft_model=FakeModelWrapper())
     item = ModelBatchItem(
         "request", (1,), (), sequence_length=1, remaining_tokens=1, context_tokens=()
     )
@@ -700,9 +703,7 @@ def test_backend_reuses_model_past_and_releases_the_duplicate_state(
     cache.append_tokens("request", 1)
 
     def fail_read(*_args, **_kwargs):
-        raise AssertionError(
-            "retained model past should avoid paged-cache reconstruction"
-        )
+        raise AssertionError("retained model past should avoid paged-cache reconstruction")
 
     monkeypatch.setattr(cache, "read", fail_read)
     monkeypatch.setattr(cache, "read_batch", fail_read)
@@ -723,9 +724,7 @@ def test_backend_reports_retained_model_past_bytes_and_request_count() -> None:
     cache.allocate_sequence("request", reserved_tokens=4)
     cache.append_tokens("request", 2)
     backend = HuggingFaceBackend(FakeModelWrapper(), cache, reuse_model_past=True)
-    backend.prefill(
-        (ModelBatchItem("request", (1, 2), cache.get_block_table("request"), 0),)
-    )
+    backend.prefill((ModelBatchItem("request", (1, 2), cache.get_block_table("request"), 0),))
 
     assert backend.retained_model_past_requests == 1
     assert backend.retained_model_past_bytes == 2 * 1 * 2 * 2 * 4
@@ -758,9 +757,7 @@ def test_hugging_face_scheduler_commits_speculative_tokens() -> None:
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     model_name = "hf-internal-testing/tiny-random-GPTNeoXForCausalLM"
-    hf_model = AutoModelForCausalLM.from_pretrained(
-        model_name, torch_dtype=torch.float32
-    ).eval()
+    hf_model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float32).eval()
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     wrapped = Model(hf_model, tokenizer, hf_model.config, "cpu")
     prompt = tokenizer.encode("Hello world", return_tensors="pt")
@@ -830,9 +827,7 @@ def test_gpt_neox_decode_reads_paged_blocks_without_compacting() -> None:
     from nanoserve.sampling import greedy_sample
 
     model_name = "hf-internal-testing/tiny-random-GPTNeoXForCausalLM"
-    hf_model = AutoModelForCausalLM.from_pretrained(
-        model_name, torch_dtype=torch.float32
-    ).eval()
+    hf_model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=torch.float32).eval()
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     prompt = tokenizer.encode("Paged attention", return_tensors="pt")
     wrapped = Model(hf_model, tokenizer, hf_model.config, "cpu")
@@ -891,10 +886,7 @@ def test_gpt_neox_rotary_embedding_resolution_is_version_tolerant() -> None:
     class Transformer:
         rotary_emb = None
 
-    assert (
-        HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer())
-        is sentinel
-    )
+    assert HuggingFaceBackend._resolve_rotary_embedding(LazyAttention(), Transformer()) is sentinel
 
 
 def test_llama_direct_decode_uses_paged_attention_and_writes_kv(monkeypatch) -> None:
@@ -943,9 +935,7 @@ def test_llama_direct_decode_uses_paged_attention_and_writes_kv(monkeypatch) -> 
     backend = HuggingFaceBackend(wrapper, cache, use_direct_llama=True)
     captured = {}
 
-    def fake_paged_attention(
-        query, key_blocks, value_blocks, lengths, block_size, **kwargs
-    ):
+    def fake_paged_attention(query, key_blocks, value_blocks, lengths, block_size, **kwargs):
         captured["block_size"] = block_size
         captured["lengths"] = lengths
         return torch.zeros_like(query)
@@ -957,9 +947,7 @@ def test_llama_direct_decode_uses_paged_attention_and_writes_kv(monkeypatch) -> 
         lambda query, key, cos, sin: (query, key),
     )
 
-    result = backend.decode(
-        (ModelBatchItem("llama", (1,), cache.get_block_table("llama"), 1),)
-    )
+    result = backend.decode((ModelBatchItem("llama", (1,), cache.get_block_table("llama"), 1),))
 
     assert result["llama"] in range(8)
     assert captured == {"block_size": 4, "lengths": (0,)}

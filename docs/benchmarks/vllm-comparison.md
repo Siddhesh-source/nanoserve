@@ -210,3 +210,19 @@ read as the incremental cost of one request. The old Torch vLLM field remains
 
 The allocator-aware blocker is resolved for this benchmark environment. Future
 comparisons should retain the NVML field and keep the null-on-unavailable rule.
+
+## Phase 20 stage attribution
+
+The remaining gap is now measured with opt-in synchronized backend stage timing.
+`--profile-stages` records elapsed CUDA-synchronized time for the NanoServe
+backend's prefill, cache reconstruction, decode forward, sampling, and cache
+write stages. Synchronization is disabled unless this flag is supplied, so the
+normal benchmark path does not pay profiling overhead. The instrumentation uses
+the backend's actual device, which keeps CPU tests valid even on hosts where a
+CUDA runtime is installed but the model is on CPU.
+
+The Kaggle runner enables this flag for the Phase 20 matrix and writes
+`results/vllm_comparison_phase20.{csv,json,png}`. The stage totals are diagnostic
+for NanoServe only; vLLM's offline `LLM.generate` path remains aggregate-only.
+The next optimization decision will be based on the largest synchronized stage,
+then revalidated with the same 1/4/16/32 matrix and cleanup assertions.

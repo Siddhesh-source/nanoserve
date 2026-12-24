@@ -203,6 +203,7 @@ def _run_nanoserve_case(
     max_new_tokens: int,
     repetition: int,
     reuse_model_past: bool = False,
+    profile_stages: bool = False,
 ) -> Dict[str, Any]:
     """Run one NanoServe case through the real scheduler and paged cache."""
     encoded = [
@@ -224,6 +225,7 @@ def _run_nanoserve_case(
         cache,
         use_direct_attention=False,
         reuse_model_past=reuse_model_past,
+        profile_stages=profile_stages,
     )
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
@@ -258,6 +260,9 @@ def _run_nanoserve_case(
         "cleanup_ok": cleanup_ok,
         "measurement_note": "scheduler event timing and paged-cache cleanup",
     }
+    row.update(
+        {f"stage_{name}_ms": seconds * 1000 for name, seconds in backend.stage_metrics.items()}
+    )
     del backend, scheduler, cache
     gc.collect()
     torch.cuda.empty_cache()
@@ -271,6 +276,7 @@ def _run_nanoserve(
     warmups: int,
     repetitions: int,
     reuse_model_past: bool = False,
+    profile_stages: bool = False,
 ) -> List[Dict[str, Any]]:
     """Run the NanoServe matrix in the isolated child process."""
     if not torch.cuda.is_available():
@@ -280,10 +286,17 @@ def _run_nanoserve(
     for concurrency in concurrencies:
         prompts = _prompts(concurrency)
         for _ in range(warmups):
-            _run_nanoserve_case(model, prompts, max_new_tokens, 0, reuse_model_past)
+            _run_nanoserve_case(model, prompts, max_new_tokens, 0, reuse_model_past, profile_stages)
         for repetition in range(1, repetitions + 1):
             rows.append(
-                _run_nanoserve_case(model, prompts, max_new_tokens, repetition, reuse_model_past)
+                _run_nanoserve_case(
+                    model,
+                    prompts,
+                    max_new_tokens,
+                    repetition,
+                    reuse_model_past,
+                    profile_stages,
+                )
             )
     return rows
 
@@ -411,6 +424,7 @@ def _child(args: argparse.Namespace) -> None:
             args.warmups,
             args.repetitions,
             getattr(args, "reuse_model_past", False),
+            getattr(args, "profile_stages", False),
         )
     else:
         rows = _run_vllm(
@@ -458,6 +472,8 @@ def run(args: argparse.Namespace) -> Path:
         ]
         if getattr(args, "reuse_model_past", False) and backend == "nanoserve":
             command.append("--reuse-model-past")
+        if getattr(args, "profile_stages", False) and backend == "nanoserve":
+            command.append("--profile-stages")
         try:
             child_env = os.environ.copy()
             child_env["PYTHONUNBUFFERED"] = "1"
@@ -487,6 +503,7 @@ def run(args: argparse.Namespace) -> Path:
         "cuda_runtime": torch.version.cuda,
         "gpu": (torch.cuda.get_device_name(0) if torch.cuda.is_available() else "unavailable"),
         "reuse_model_past": getattr(args, "reuse_model_past", False),
+        "profile_stages": getattr(args, "profile_stages", False),
     }
     _write_rows(rows, output, metadata)
     _write_chart(rows, output)
@@ -511,6 +528,11 @@ def main() -> None:
         "--reuse-model-past",
         action="store_true",
         help="Retain per-request model KV state to reduce paged-cache reconstruction.",
+    )
+    parser.add_argument(
+        "--profile-stages",
+        action="store_true",
+        help="Synchronize and record prefill/decode/cache/sampling stage timings.",
     )
     args = parser.parse_args()
     if args.backend_run:

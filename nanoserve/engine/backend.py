@@ -1,7 +1,9 @@
 """Model backend implementations for the inference engine."""
 
 import inspect
-from typing import Any, Dict, List, Mapping, Optional, Tuple, cast
+from contextlib import contextmanager
+from time import perf_counter
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple, cast
 
 import torch
 from transformers.models.llama.modeling_llama import (
@@ -34,6 +36,7 @@ class HuggingFaceBackend:
         draft_model: Optional[Any] = None,
         direct_speculative_kv: bool = True,
         reuse_model_past: bool = False,
+        profile_stages: bool = False,
     ) -> None:
         self.model = model
         self.cache = cache
@@ -43,6 +46,8 @@ class HuggingFaceBackend:
         self.draft_model = draft_model
         self.direct_speculative_kv = direct_speculative_kv
         self.reuse_model_past = reuse_model_past
+        self.profile_stages = profile_stages
+        self._stage_seconds: Dict[str, float] = {}
         self._fresh_prefill_requests: set[str] = set()
         self._model_past: Dict[str, LegacyPast] = {}
         self._retained_model_past_evictions = 0
@@ -85,6 +90,32 @@ class HuggingFaceBackend:
 
         return self.reuse_model_past
 
+    @property
+    def stage_metrics(self) -> Mapping[str, float]:
+        """Return synchronized stage timings collected when profiling is enabled."""
+
+        return dict(self._stage_seconds)
+
+    @contextmanager
+    def _measure_stage(self, name: str) -> Iterator[None]:
+        """Measure one backend stage, synchronizing CUDA only in profile mode."""
+
+        if not self.profile_stages:
+            yield
+            return
+        device = torch.device(self.model.device)
+        if device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.synchronize(self.model.device)
+        started = perf_counter()
+        try:
+            yield
+        finally:
+            if device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.synchronize(self.model.device)
+            self._stage_seconds[name] = self._stage_seconds.get(name, 0.0) + (
+                perf_counter() - started
+            )
+
     def retained_model_past_bytes_for_tokens(self, token_count: int) -> int:
         """Estimate model-side KV bytes for a retained sequence length.
 
@@ -114,11 +145,10 @@ class HuggingFaceBackend:
 
         groups: Dict[Tuple[int, int], List[ModelBatchItem]] = {}
         for item in batch:
-            groups.setdefault((len(item.token_ids), item.sequence_length), []).append(
-                item
-            )
+            groups.setdefault((len(item.token_ids), item.sequence_length), []).append(item)
         for group in groups.values():
-            self._prefill_group(tuple(group))
+            with self._measure_stage("prefill"):
+                self._prefill_group(tuple(group))
             self._fresh_prefill_requests.update(item.request_id for item in group)
 
     @torch.no_grad()
@@ -129,23 +159,13 @@ class HuggingFaceBackend:
             return {}
         if self.use_direct_attention and self._supports_direct_gpt_neox():
             direct_tokens = self._decode_gpt_neox_paged(batch)
-            self._fresh_prefill_requests.difference_update(
-                item.request_id for item in batch
-            )
+            self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
             return direct_tokens
-        if (
-            self.use_direct_attention
-            and self.use_direct_llama
-            and self._supports_direct_llama()
-        ):
+        if self.use_direct_attention and self.use_direct_llama and self._supports_direct_llama():
             direct_tokens = self._decode_llama_paged(batch)
-            self._fresh_prefill_requests.difference_update(
-                item.request_id for item in batch
-            )
+            self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
             return direct_tokens
-        first_decode = self._fresh_prefill_requests.intersection(
-            item.request_id for item in batch
-        )
+        first_decode = self._fresh_prefill_requests.intersection(item.request_id for item in batch)
         past_lengths = tuple(
             (
                 max(0, item.sequence_length - 1)
@@ -154,17 +174,18 @@ class HuggingFaceBackend:
             )
             for item in batch
         )
-        if self.reuse_model_past:
-            past_by_request = []
-            for item, length in zip(batch, past_lengths):
-                past = self._model_past.get(item.request_id)
-                if past is None:
-                    past = self._past_batch_from_cache((item,), (length,))[0]
-                else:
-                    past = self._slice_past(past, length)
-                past_by_request.append(past)
-        else:
-            past_by_request = self._past_batch_from_cache(batch, past_lengths)
+        with self._measure_stage("cache_reconstruction"):
+            if self.reuse_model_past:
+                past_by_request = []
+                for item, length in zip(batch, past_lengths):
+                    past = self._model_past.get(item.request_id)
+                    if past is None:
+                        past = self._past_batch_from_cache((item,), (length,))[0]
+                    else:
+                        past = self._slice_past(past, length)
+                    past_by_request.append(past)
+            else:
+                past_by_request = self._past_batch_from_cache(batch, past_lengths)
         past_key_values, lengths = self._pad_past(past_by_request)
         past_key_values = self._as_model_cache(self.model.model, past_key_values)
         max_length = max(lengths)
@@ -173,47 +194,41 @@ class HuggingFaceBackend:
             device=self.model.device,
             dtype=torch.long,
         )
-        length_tensor = torch.tensor(
-            lengths, device=self.model.device, dtype=torch.long
-        )
+        length_tensor = torch.tensor(lengths, device=self.model.device, dtype=torch.long)
         attention_positions = torch.arange(
             max_length + 1, device=self.model.device, dtype=torch.long
         )
-        attention_mask = (
-            attention_positions.unsqueeze(0) < length_tensor.unsqueeze(1)
-        ).to(dtype=torch.long)
+        attention_mask = (attention_positions.unsqueeze(0) < length_tensor.unsqueeze(1)).to(
+            dtype=torch.long
+        )
         attention_mask[:, max_length] = 1
         position_ids = length_tensor.unsqueeze(1)
-        outputs = self.model.model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            past_key_values=past_key_values,
-            use_cache=True,
-        )
-        legacy_past = self._as_legacy_past(outputs.past_key_values)
-        sampled_tokens = torch.stack(
-            [
-                (item.sampler or self.sampler)
-                .sample(outputs.logits[row : row + 1, -1, :])
-                .reshape(())
-                for row, item in enumerate(batch)
-            ]
-        )
-        for row, item in enumerate(batch):
-            compact_past = self._compact_past(
-                legacy_past, row, lengths[row], max_length
+        with self._measure_stage("decode_forward"):
+            outputs = self.model.model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                past_key_values=past_key_values,
+                use_cache=True,
             )
-            self._write_new_kv(item, compact_past, 1)
-            if self.reuse_model_past:
-                self._model_past[item.request_id] = compact_past
-        self._fresh_prefill_requests.difference_update(
-            item.request_id for item in batch
-        )
-        return {
-            item.request_id: int(sampled_tokens[row].item())
-            for row, item in enumerate(batch)
-        }
+        legacy_past = self._as_legacy_past(outputs.past_key_values)
+        with self._measure_stage("sampling"):
+            sampled_tokens = torch.stack(
+                [
+                    (item.sampler or self.sampler)
+                    .sample(outputs.logits[row : row + 1, -1, :])
+                    .reshape(())
+                    for row, item in enumerate(batch)
+                ]
+            )
+        with self._measure_stage("cache_write"):
+            for row, item in enumerate(batch):
+                compact_past = self._compact_past(legacy_past, row, lengths[row], max_length)
+                self._write_new_kv(item, compact_past, 1)
+                if self.reuse_model_past:
+                    self._model_past[item.request_id] = compact_past
+        self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
+        return {item.request_id: int(sampled_tokens[row].item()) for row, item in enumerate(batch)}
 
     @torch.no_grad()
     def decode_speculative(
@@ -241,9 +256,7 @@ class HuggingFaceBackend:
                 eos_token_id=item.eos_token_id,
                 sampler=item.sampler or self.sampler,
             )
-            tokens = tuple(
-                int(token) for token in generated[0, len(context) :].tolist()
-            )
+            tokens = tuple(int(token) for token in generated[0, len(context) :].tolist())
             if not tokens:
                 raise RuntimeError("speculative decoder produced no token")
             results[item.request_id] = SpeculativeDecodeResult(
@@ -263,10 +276,7 @@ class HuggingFaceBackend:
         if pending is None:
             return
         pending_item, pending_tokens, target_past = pending
-        if (
-            pending_tokens != tokens
-            or pending_item.sequence_length != item.sequence_length
-        ):
+        if pending_tokens != tokens or pending_item.sequence_length != item.sequence_length:
             raise ValueError("speculative commit does not match verified backend state")
         if len(target_past) != self.cache.config.num_layers:
             raise ValueError("speculative target cache has an incompatible layer count")
@@ -306,8 +316,7 @@ class HuggingFaceBackend:
         """Adapt legacy KV tuples to the installed Transformers cache contract."""
 
         if past_key_values is None or (
-            hasattr(past_key_values, "update")
-            and hasattr(past_key_values, "get_seq_length")
+            hasattr(past_key_values, "update") and hasattr(past_key_values, "get_seq_length")
         ):
             return past_key_values
         try:
@@ -335,14 +344,10 @@ class HuggingFaceBackend:
             attention._init_rope()
             rotary_embedding = getattr(attention, "rotary_emb", None)
         if rotary_embedding is None:
-            raise AttributeError(
-                "GPT-NeoX model exposes no compatible rotary embedding"
-            )
+            raise AttributeError("GPT-NeoX model exposes no compatible rotary embedding")
         return rotary_embedding
 
-    def _decode_gpt_neox_paged(
-        self, batch: Tuple[ModelBatchItem, ...]
-    ) -> Mapping[str, int]:
+    def _decode_gpt_neox_paged(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
         """Decode GPT-NeoX directly against paged blocks.
 
         This mirrors the Hugging Face GPT-NeoX layer computation, but replaces
@@ -359,9 +364,9 @@ class HuggingFaceBackend:
             device=self.model.device,
             dtype=torch.long,
         )
-        position_ids = torch.tensor(
-            lengths, device=self.model.device, dtype=torch.long
-        ).unsqueeze(1)
+        position_ids = torch.tensor(lengths, device=self.model.device, dtype=torch.long).unsqueeze(
+            1
+        )
         hidden_states = transformer.emb_dropout(transformer.embed_in(input_ids))
         current_keys = []
         current_values = []
@@ -397,18 +402,14 @@ class HuggingFaceBackend:
                 cos, sin = rotary_embedding(value, position_ids)
             apply_parameters = inspect.signature(apply_rotary_pos_emb).parameters
             if "position_ids" in apply_parameters:
-                query, key = apply_rotary_pos_emb(
-                    query_rot, key_rot, cos, sin, position_ids
-                )
+                query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin, position_ids)
             else:
                 query, key = apply_rotary_pos_emb(query_rot, key_rot, cos, sin)
             query = torch.cat((query, query_pass), dim=-1)
             key = torch.cat((key, key_pass), dim=-1)
 
             sequence_ids = tuple(item.request_id for item in batch)
-            key_blocks, value_blocks, _ = self.cache.gather_blocks(
-                sequence_ids, layer_idx
-            )
+            key_blocks, value_blocks, _ = self.cache.gather_blocks(sequence_ids, layer_idx)
             attention_output = paged_decode_attention(
                 query,
                 key_blocks.to(dtype=query.dtype),
@@ -451,9 +452,7 @@ class HuggingFaceBackend:
         logits = output_head(hidden_states)
         tokens = torch.stack(
             [
-                (item.sampler or self.sampler)
-                .sample(logits[row : row + 1, -1, :])
-                .reshape(())
+                (item.sampler or self.sampler).sample(logits[row : row + 1, -1, :]).reshape(())
                 for row, item in enumerate(batch)
             ]
         )
@@ -463,22 +462,12 @@ class HuggingFaceBackend:
                     item.request_id,
                     layer_idx,
                     max(0, item.sequence_length - 1),
-                    keys[row, :, 0, :]
-                    .unsqueeze(0)
-                    .contiguous()
-                    .to(self.cache.config.dtype),
-                    values[row, :, 0, :]
-                    .unsqueeze(0)
-                    .contiguous()
-                    .to(self.cache.config.dtype),
+                    keys[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
+                    values[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
                 )
-        return {
-            item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)
-        }
+        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
-    def _decode_llama_paged(
-        self, batch: Tuple[ModelBatchItem, ...]
-    ) -> Mapping[str, int]:
+    def _decode_llama_paged(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
         """Decode Llama requests directly against block-addressed KV storage."""
 
         hf_model = self.model.model
@@ -489,9 +478,9 @@ class HuggingFaceBackend:
             device=self.model.device,
             dtype=torch.long,
         )
-        position_ids = torch.tensor(
-            lengths, device=self.model.device, dtype=torch.long
-        ).unsqueeze(1)
+        position_ids = torch.tensor(lengths, device=self.model.device, dtype=torch.long).unsqueeze(
+            1
+        )
         hidden_states = transformer.embed_tokens(input_ids)
         current_keys = []
         current_values = []
@@ -502,9 +491,9 @@ class HuggingFaceBackend:
             query = attention.q_proj(normalized)
             key = attention.k_proj(normalized)
             value = attention.v_proj(normalized)
-            query = query.view(
-                len(batch), 1, attention.num_heads, attention.head_dim
-            ).transpose(1, 2)
+            query = query.view(len(batch), 1, attention.num_heads, attention.head_dim).transpose(
+                1, 2
+            )
             key = key.view(
                 len(batch), 1, attention.num_key_value_heads, attention.head_dim
             ).transpose(1, 2)
@@ -514,9 +503,7 @@ class HuggingFaceBackend:
             cos, sin = attention.rotary_emb(value, position_ids)
             query, key = apply_llama_rotary_pos_emb(query, key, cos, sin)
             sequence_ids = tuple(item.request_id for item in batch)
-            key_blocks, value_blocks, _ = self.cache.gather_blocks(
-                sequence_ids, layer_idx
-            )
+            key_blocks, value_blocks, _ = self.cache.gather_blocks(sequence_ids, layer_idx)
             attention_output = paged_decode_attention(
                 query,
                 key_blocks.to(dtype=query.dtype),
@@ -546,9 +533,7 @@ class HuggingFaceBackend:
         logits = hf_model.lm_head(hidden_states)
         tokens = torch.stack(
             [
-                (item.sampler or self.sampler)
-                .sample(logits[row : row + 1, -1, :])
-                .reshape(())
+                (item.sampler or self.sampler).sample(logits[row : row + 1, -1, :]).reshape(())
                 for row, item in enumerate(batch)
             ]
         )
@@ -559,21 +544,14 @@ class HuggingFaceBackend:
                     layer_idx,
                     max(0, item.sequence_length - 1),
                     keys[row].permute(1, 0, 2).contiguous().to(self.cache.config.dtype),
-                    values[row]
-                    .permute(1, 0, 2)
-                    .contiguous()
-                    .to(self.cache.config.dtype),
+                    values[row].permute(1, 0, 2).contiguous().to(self.cache.config.dtype),
                 )
-        return {
-            item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)
-        }
+        return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
     def _pad_past(
         self, past_by_request: List[Any]
     ) -> Tuple[Optional[Tuple[Tuple[torch.Tensor, torch.Tensor], ...]], List[int]]:
-        lengths = [
-            0 if past is None else past[0][0].shape[2] for past in past_by_request
-        ]
+        lengths = [0 if past is None else past[0][0].shape[2] for past in past_by_request]
         if not any(lengths):
             return None, lengths
         max_length = max(lengths)
@@ -611,9 +589,7 @@ class HuggingFaceBackend:
 
         if len(batch) == 1:
             item = batch[0]
-            input_ids = torch.tensor(
-                [item.token_ids], device=self.model.device, dtype=torch.long
-            )
+            input_ids = torch.tensor([item.token_ids], device=self.model.device, dtype=torch.long)
             past = self._past_batch_from_cache((item,))[0]
             past = self._as_model_cache(self.model.model, past)
             attention_length = item.sequence_length + len(item.token_ids)
@@ -670,8 +646,7 @@ class HuggingFaceBackend:
         legacy_past = self._as_legacy_past(outputs.past_key_values)
         for row, item in enumerate(batch):
             row_past = tuple(
-                (keys[row : row + 1], values[row : row + 1])
-                for keys, values in legacy_past
+                (keys[row : row + 1], values[row : row + 1]) for keys, values in legacy_past
             )
             self._write_new_kv(item, row_past, len(item.token_ids))
             if self.reuse_model_past:
@@ -699,9 +674,7 @@ class HuggingFaceBackend:
         compact = []
         for keys, values in past_key_values:
             current_key = keys[row : row + 1, :, padded_length : padded_length + 1, :]
-            current_value = values[
-                row : row + 1, :, padded_length : padded_length + 1, :
-            ]
+            current_value = values[row : row + 1, :, padded_length : padded_length + 1, :]
             past_key = keys[row : row + 1, :, :sequence_length, :]
             past_value = values[row : row + 1, :, :sequence_length, :]
             compact.append(
@@ -745,11 +718,7 @@ class HuggingFaceBackend:
     ) -> List[Tuple[Tuple[torch.Tensor, torch.Tensor], ...] | None]:
         """Reconstruct model past states from authoritative paged storage."""
 
-        lengths = (
-            tuple(item.sequence_length for item in batch)
-            if lengths is None
-            else lengths
-        )
+        lengths = tuple(item.sequence_length for item in batch) if lengths is None else lengths
         if not batch or max(lengths, default=0) == 0:
             return [None for _ in batch]
         sequence_ids = tuple(item.request_id for item in batch)
@@ -767,9 +736,7 @@ class HuggingFaceBackend:
             self.cache.read_batch(sequence_ids, layer_idx, lengths)
             for layer_idx in range(self.cache.config.num_layers)
         ]
-        past_by_request: List[List[Tuple[torch.Tensor, torch.Tensor]]] = [
-            [] for _ in batch
-        ]
+        past_by_request: List[List[Tuple[torch.Tensor, torch.Tensor]]] = [[] for _ in batch]
         for keys, values, _ in layer_batches:
             for row, length in enumerate(lengths):
                 past_by_request[row].append(
@@ -779,19 +746,14 @@ class HuggingFaceBackend:
                     )
                 )
         return [
-            tuple(layers) if length else None
-            for layers, length in zip(past_by_request, lengths)
+            tuple(layers) if length else None for layers, length in zip(past_by_request, lengths)
         ]
 
-    def _write_new_kv(
-        self, item: ModelBatchItem, past_key_values: Any, token_count: int
-    ) -> None:
+    def _write_new_kv(self, item: ModelBatchItem, past_key_values: Any, token_count: int) -> None:
         past_key_values = HuggingFaceBackend._as_legacy_past(past_key_values)
         for layer_idx, layer_past in enumerate(past_key_values):
             if len(layer_past) != 2:
-                raise ValueError(
-                    "Each past_key_values layer must contain key and value"
-                )
+                raise ValueError("Each past_key_values layer must contain key and value")
             keys, values = layer_past
             key_slice = keys[0, :, -token_count:, :].transpose(0, 1).contiguous()
             value_slice = values[0, :, -token_count:, :].transpose(0, 1).contiguous()
