@@ -2,10 +2,12 @@
 
 import pytest
 import torch
+import builtins
 from types import SimpleNamespace
 
 from nanoserve.cache import KVCacheConfig, PagedKVCache
 import nanoserve.engine.backend as backend_module
+from nanoserve.engine.backend import _RetainedPast, _RetainedPastArena
 from nanoserve.engine import (
     EngineStepResult,
     HuggingFaceBackend,
@@ -76,6 +78,22 @@ def test_backend_stage_profiler_records_named_stage(monkeypatch) -> None:
         pass
 
     assert backend.stage_metrics["decode_forward"] >= 0.0
+
+
+def test_direct_triton_reports_missing_optional_dependency(monkeypatch) -> None:
+    """The fused path fails before execution with an actionable dependency error."""
+
+    original_import = builtins.__import__
+
+    def missing_triton(name, *args, **kwargs):
+        if name == "triton":
+            raise ImportError("test missing triton")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_triton)
+    cache = PagedKVCache(KVCacheConfig(4, 4, 1, 1, 2, dtype=torch.float32))
+    with pytest.raises(RuntimeError, match="optional 'triton' dependency"):
+        HuggingFaceBackend(FakeModelWrapper(), cache, use_direct_triton=True)
 
 
 class FakeBackend:
@@ -724,7 +742,10 @@ def test_backend_append_model_past_updates_preallocated_state(monkeypatch) -> No
     cache.allocate_sequence("request", reserved_tokens=4)
     cache.append_tokens("request", 2)
     backend = HuggingFaceBackend(
-        FakeModelWrapper(), cache, reuse_model_past=True, append_model_past=True
+        FakeModelWrapper(),
+        cache,
+        reuse_model_past=True,
+        append_model_past=True,
     )
     backend.prefill(
         (
@@ -744,6 +765,84 @@ def test_backend_append_model_past_updates_preallocated_state(monkeypatch) -> No
     assert backend.retained_model_past_bytes > 3 * 1 * 1 * 2 * 2 * 4
     backend.release("request")
     assert backend.retained_model_past_requests == 0
+
+
+def test_backend_append_model_past_batches_shared_arena_updates() -> None:
+    """Multiple retained requests append through one shared token arena."""
+
+    cache = PagedKVCache(KVCacheConfig(16, 4, 1, 1, 2, dtype=torch.float32))
+    for request_id in ("first", "second"):
+        cache.allocate_sequence(request_id, reserved_tokens=4)
+        cache.append_tokens(request_id, 1)
+    backend = HuggingFaceBackend(
+        FakeModelWrapper(),
+        cache,
+        reuse_model_past=True,
+        append_model_past=True,
+        retained_arena_min_batch_size=2,
+    )
+    batch = tuple(
+        ModelBatchItem(request_id, (1,), cache.get_block_table(request_id), 0, remaining_tokens=2)
+        for request_id in ("first", "second")
+    )
+
+    backend.prefill(batch)
+    assert backend._retained_past_arena is None
+
+    cache.append_tokens("first", 1)
+    cache.append_tokens("second", 1)
+    backend.decode(
+        tuple(
+            ModelBatchItem(request_id, (2,), cache.get_block_table(request_id), 1)
+            for request_id in ("first", "second")
+        )
+    )
+
+    assert backend._retained_past_arena is not None
+    assert backend._retained_past_arena._used_end == 6
+    assert backend._model_past["first"][0][0].shape[2] == 2
+    assert backend._model_past["second"][0][0].shape[2] == 2
+    assert backend._model_past["first"][0][0][0, 0, 1, 0].item() == 2
+    backend.release("first")
+    backend.release("second")
+    assert backend.retained_model_past_requests == 0
+
+
+def test_retained_kv_arena_handles_growth_reuse_and_validation() -> None:
+    """The arena preserves data while growing and safely reuses released spans."""
+
+    past = ((torch.zeros(1, 1, 2, 2), torch.ones(1, 1, 2, 2)),)
+    with pytest.raises(ValueError, match="capacity must be positive"):
+        _RetainedPastArena(past, 0)
+    with pytest.raises(ValueError, match="smaller than"):
+        _RetainedPast(past, 1)
+
+    legacy = _RetainedPast(past, 3)
+    assert legacy[0][0].shape[2] == 2
+    assert legacy.allocated_bytes > 0
+    with pytest.raises(ValueError, match="not contiguous"):
+        legacy.append(((torch.zeros(1, 1, 1, 2), torch.ones(1, 1, 1, 2)),), 0)
+
+    arena = _RetainedPastArena(past, 2)
+    first = arena.reserve(past, 3)
+    second = arena.reserve(past, 3)
+    assert first.view()[0][0].shape[2] == 2
+    assert arena.allocated_bytes > 0
+    arena.append_batch([])
+    update = (
+        (
+            torch.full((1, 1, 1, 2), 7.0),
+            torch.full((1, 1, 1, 2), 9.0),
+        ),
+    )
+    arena.append_batch([(first, update, 2)])
+    assert first.view()[0][0][0, 0, 2, 0].item() == 7
+    with pytest.raises(ValueError, match="not contiguous"):
+        arena.append_batch([(first, update, 2)])
+    arena.release(first)
+    arena.release(second)
+    reused = arena.reserve(past, 2)
+    assert reused.offset == 0
 
 
 def test_backend_reports_retained_model_past_bytes_and_request_count() -> None:

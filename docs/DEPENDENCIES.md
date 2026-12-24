@@ -87,3 +87,19 @@ their CUDA tests run when a CUDA environment and optional backend are present.
 This keeps the reported number honest: CPU coverage measures the portable
 serving core, while accelerator-specific behavior is validated by its own
 environment-specific tests rather than being treated as executed locally.
+
+## Fused-attention environment gate
+
+Before running the opt-in direct Triton backend, probe the actual environment:
+
+```bash
+python scripts/check_acceleration_env.py
+```
+
+The command reports PyTorch, CUDA, GPU, and Triton availability as JSON. It
+returns success only when CUDA and Triton are both available. On the current
+Windows RTX 3050 environment it reports CUDA correctly but returns
+`triton_installed: false`; this is an external dependency blocker, not a
+backend correctness result. The direct backend raises an actionable error
+instead of failing after model execution when `use_direct_triton=True` without
+the optional dependency.

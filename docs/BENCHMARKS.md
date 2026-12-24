@@ -30,6 +30,7 @@ numbers do not prove.
 | Decode mask construction | Vectorized versus row-loop attention-mask setup | CPU microbenchmark at batch 1/4/16/32 with exact tensor equality checks | [Decode mask](benchmarks/decode-mask.md) |
 | Retained model KV capacity | Long-context duplicate-KV footprint and serving trade-off | TinyLlama, RTX 3050, 128-token prompts, 32-token output, 1/4/16/32 concurrency | [Retained KV capacity](benchmarks/retained-kv-capacity.md) |
 | Retained KV admission pressure | Unbounded, worst-case, and incremental retained-past reservation | TinyLlama scheduler path, budget ledger, waiting pressure, mirror eviction, cleanup, CPU smoke and GPU-ready command | [Retained KV admission](benchmarks/retained-kv-admission.md) |
+| Research-led retained-KV arena | Per-request versus shared indexed retained-KV appends | CPU cache-movement crossover at batch 1/4/16/32 plus lifecycle tests; end-to-end GPU promotion is intentionally pending | [Append-only retained model KV](benchmarks/append-model-past.md) |
 | Speculative decoding | Target-only versus draft-propose/target-verify greedy generation | Compatible real models, exact output comparison, acceptance and forward counts | [Phase 11 report](phase-11-speculative-decoding.md) |
 | Scheduler speculative decoding | Normal versus legacy/direct scheduler-integrated speculation | Real model at 1/4/16/32 concurrent requests with lifecycle, cache, and commit-path metrics | [Phase 12 report](phase-12-scheduler-speculative.md) |
 
@@ -81,6 +82,10 @@ python -m benchmarks.retained_kv_admission \
   --device cuda --prompt-tokens 128 --max-new-tokens 32 \
   --concurrencies 1,4,16,32 --budget-slots 4 \
   --warmups 1 --repetitions 3 --output results/retained_kv_admission
+
+# Shared retained-KV arena microbenchmark (cache movement only)
+python -m benchmarks.retained_kv_arena \
+  --batch-sizes 1 4 16 32 --warmup 2 --repetitions 10
 ```
 
 ## Interpretation rule

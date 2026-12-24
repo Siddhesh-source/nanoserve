@@ -56,3 +56,24 @@ not claiming an end-to-end serving speedup.
 This excludes model projections, MLP cost, scheduler cost, HTTP overhead,
 prefill, fused FlashAttention/Triton, allocator fragmentation, and peak process
 memory. It measures the reference tensor operation only.
+
+## Phase 24: direct model-path integration gate
+
+The direct Llama backend now uses `PagedKVCache.write_batch` for current-token
+KV materialization and exposes `use_direct_triton` so the existing online
+softmax kernel can be selected without changing the generic path. The default
+remains SDPA and the feature is opt-in.
+
+Local TinyLlama RTX 3050 prefix smoke, one repetition, 32 prompt tokens:
+
+| Path | Cold TTFT | Warm TTFT | Result |
+|---|---:|---:|---|
+| Generic HF | 226.47 ms | 193.05 ms | reference |
+| Direct Llama + SDPA | 258.71 ms | 311.14 ms | no-go |
+| Direct Llama + Triton | unavailable | unavailable | Triton not installed |
+
+This is not a promotion of the direct path. The batched page-write change is
+correctness-tested, but the direct SDPA path is slower in this smoke and the
+fused kernel cannot be evaluated in the current Windows environment. A Linux
+environment with the project's compatible Triton dependency is required for
+the next direct-backend gate.

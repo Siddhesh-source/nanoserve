@@ -53,6 +53,8 @@ def _run_case(
     max_new_tokens: int,
     reuse_model_past: bool,
     repetition: int,
+    retained_arena_min_batch_size: int = 10_000,
+    decode_path: str = "generic",
 ) -> Dict[str, Any]:
     """Run one scheduler cell and return capacity and serving metrics."""
 
@@ -68,7 +70,14 @@ def _run_case(
     for index in range(concurrency):
         scheduler.submit(prompt, max_new_tokens, request_id=f"capacity-{index}")
     backend = HuggingFaceBackend(
-        model, cache, use_direct_attention=False, reuse_model_past=reuse_model_past
+        model,
+        cache,
+        use_direct_attention=decode_path != "generic",
+        use_direct_llama=decode_path != "generic",
+        use_direct_triton=decode_path == "direct_triton",
+        reuse_model_past=reuse_model_past,
+        append_model_past=reuse_model_past,
+        retained_arena_min_batch_size=retained_arena_min_batch_size,
     )
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
@@ -120,6 +129,8 @@ def run_benchmark(
     concurrencies: Iterable[int],
     warmups: int,
     repetitions: int,
+    retained_arena_min_batch_size: int = 10_000,
+    decode_path: str = "generic",
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Run both capacity modes over an identical real-model workload."""
 
@@ -132,7 +143,16 @@ def run_benchmark(
     for concurrency in concurrencies:
         for reuse in (False, True):
             for _ in range(warmups):
-                _run_case(model, concurrency, prompt_tokens, max_new_tokens, reuse, 0)
+                _run_case(
+                    model,
+                    concurrency,
+                    prompt_tokens,
+                    max_new_tokens,
+                    reuse,
+                    0,
+                    retained_arena_min_batch_size,
+                    decode_path,
+                )
             for repetition in range(1, repetitions + 1):
                 rows.append(
                     _run_case(
@@ -142,6 +162,8 @@ def run_benchmark(
                         max_new_tokens,
                         reuse,
                         repetition,
+                        retained_arena_min_batch_size,
+                        decode_path,
                     )
                 )
     metadata = {
@@ -153,6 +175,8 @@ def run_benchmark(
         "concurrencies": list(concurrencies),
         "warmups": warmups,
         "repetitions": repetitions,
+        "retained_arena_min_batch_size": retained_arena_min_batch_size,
+        "decode_path": decode_path,
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "unavailable",
     }
     return rows, metadata
@@ -213,6 +237,17 @@ def main() -> None:
     parser.add_argument("--concurrencies", default="1,4,16,32")
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument(
+        "--retained-arena-min-batch-size",
+        type=int,
+        default=10_000,
+        help="Decode width that enables shared retained-KV arena promotion.",
+    )
+    parser.add_argument(
+        "--decode-path",
+        choices=("generic", "direct", "direct_triton"),
+        default="generic",
+    )
     parser.add_argument("--output", type=Path, default=Path("results/retained_kv_capacity"))
     args = parser.parse_args()
     concurrencies = tuple(int(value) for value in args.concurrencies.split(","))
@@ -224,6 +259,8 @@ def main() -> None:
         concurrencies,
         args.warmups,
         args.repetitions,
+        args.retained_arena_min_batch_size,
+        args.decode_path,
     )
     _write_outputs(rows, metadata, args.output)
     for mode in ("paged_reconstruction", "retained_model_past"):

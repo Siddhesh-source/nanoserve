@@ -74,6 +74,162 @@ class _RetainedPast:
         return iter(self.view())
 
 
+class _RetainedPastArena:
+    """Shared token arena for append-only retained model KV state.
+
+    The arena follows the fixed-block idea from PagedAttention, but exposes
+    contiguous per-request views because Hugging Face models consume legacy
+    ``past_key_values`` tensors.  Requests own spans in a token-addressed
+    table; one ``index_copy_`` per layer can therefore append a decode batch
+    instead of issuing one copy per request and layer.
+    """
+
+    def __init__(self, past: LegacyPast, initial_capacity: int) -> None:
+        if initial_capacity <= 0:
+            raise ValueError("retained KV arena capacity must be positive")
+        self._layers: List[Tuple[torch.Tensor, torch.Tensor]] = []
+        self._capacity = 0
+        self._used_end = 0
+        self._free_ranges: List[Tuple[int, int]] = []
+        self._ensure_capacity(initial_capacity, past)
+
+    def _ensure_capacity(self, required: int, template: LegacyPast) -> None:
+        if required <= self._capacity:
+            return
+        new_capacity = max(required, max(1, self._capacity * 2))
+        new_layers: List[Tuple[torch.Tensor, torch.Tensor]] = []
+        for old_layer, (keys, values) in zip(self._layers, template):
+            key_buffer = torch.empty(
+                (new_capacity, keys.shape[1], keys.shape[3]), dtype=keys.dtype, device=keys.device
+            )
+            value_buffer = torch.empty_like(key_buffer)
+            if self._capacity:
+                key_buffer[: self._capacity].copy_(old_layer[0])
+                value_buffer[: self._capacity].copy_(old_layer[1])
+            new_layers.append((key_buffer, value_buffer))
+        if not self._layers:
+            for keys, values in template:
+                key_buffer = torch.empty(
+                    (new_capacity, keys.shape[1], keys.shape[3]),
+                    dtype=keys.dtype,
+                    device=keys.device,
+                )
+                value_buffer = torch.empty_like(key_buffer)
+                new_layers.append((key_buffer, value_buffer))
+        self._layers = new_layers
+        self._capacity = new_capacity
+
+    def reserve(self, past: LegacyPast, capacity: int) -> "_ArenaRetainedPast":
+        """Reserve a request span and copy its initial model KV into it."""
+
+        length = past[0][0].shape[2]
+        if capacity < length:
+            raise ValueError("retained KV capacity cannot be smaller than its current length")
+        start = self._take_span(capacity, past)
+        for layer_idx, (keys, values) in enumerate(past):
+            self._layers[layer_idx][0][start : start + length].copy_(keys[0].transpose(0, 1))
+            self._layers[layer_idx][1][start : start + length].copy_(values[0].transpose(0, 1))
+        return _ArenaRetainedPast(self, start, length, capacity)
+
+    def _take_span(self, capacity: int, template: LegacyPast) -> int:
+        for index, (start, size) in enumerate(self._free_ranges):
+            if size < capacity:
+                continue
+            del self._free_ranges[index]
+            if size > capacity:
+                self._free_ranges.append((start + capacity, size - capacity))
+            return start
+        start = self._used_end
+        self._ensure_capacity(start + capacity, template)
+        self._used_end += capacity
+        return start
+
+    def release(self, retained: "_ArenaRetainedPast") -> None:
+        self._free_ranges.append((retained.offset, retained.capacity))
+        self._free_ranges = self._merge_free_ranges()
+
+    def _merge_free_ranges(self) -> List[Tuple[int, int]]:
+        merged: List[Tuple[int, int]] = []
+        for start, size in sorted(self._free_ranges):
+            if merged and merged[-1][0] + merged[-1][1] == start:
+                previous_start, previous_size = merged[-1]
+                merged[-1] = (previous_start, previous_size + size)
+            else:
+                merged.append((start, size))
+        return merged
+
+    def append_batch(
+        self,
+        updates: List[Tuple["_ArenaRetainedPast", LegacyPast, int]],
+    ) -> None:
+        """Append one-token updates with one indexed write per transformer layer."""
+
+        if not updates:
+            return
+        for retained, _, position in updates:
+            if position != retained.length or position >= retained.capacity:
+                raise ValueError("retained KV append is not contiguous or exceeds capacity")
+        for layer_idx in range(len(self._layers)):
+            indices = torch.tensor(
+                [retained.offset + position for retained, _, position in updates],
+                dtype=torch.long,
+                device=self._layers[layer_idx][0].device,
+            )
+            keys = torch.cat([past[layer_idx][0][:, :, 0, :] for _, past, _ in updates], dim=0)
+            values = torch.cat([past[layer_idx][1][:, :, 0, :] for _, past, _ in updates], dim=0)
+            self._layers[layer_idx][0].index_copy_(0, indices, keys)
+            self._layers[layer_idx][1].index_copy_(0, indices, values)
+        for retained, _, _ in updates:
+            retained.length += 1
+
+    @property
+    def allocated_bytes(self) -> int:
+        """Return bytes allocated by the shared arena, including free spans."""
+
+        return sum(
+            tensor.numel() * tensor.element_size() for layer in self._layers for tensor in layer
+        )
+
+    def view(self, retained: "_ArenaRetainedPast") -> LegacyPast:
+        return tuple(
+            (
+                keys[retained.offset : retained.offset + retained.length]
+                .transpose(0, 1)
+                .unsqueeze(0),
+                values[retained.offset : retained.offset + retained.length]
+                .transpose(0, 1)
+                .unsqueeze(0),
+            )
+            for keys, values in self._layers
+        )
+
+
+class _ArenaRetainedPast:
+    """Request metadata pointing at one span in a shared retained KV arena."""
+
+    def __init__(self, arena: _RetainedPastArena, offset: int, length: int, capacity: int) -> None:
+        self.arena = arena
+        self.offset = offset
+        self.length = length
+        self.capacity = capacity
+
+    def view(self) -> LegacyPast:
+        return self.arena.view(self)
+
+    @property
+    def allocated_bytes(self) -> int:
+        return self.capacity * sum(
+            keys.shape[1] * keys.shape[2] * keys.shape[3] * keys.element_size() * 2
+            for keys, _ in self.view()
+        )
+
+    def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        return self.view()[index]
+
+    def __iter__(self) -> Iterator[Tuple[torch.Tensor, torch.Tensor]]:
+        return iter(self.view())
+
+
 class HuggingFaceBackend:
     """Correctness-first Hugging Face backend for the integrated scheduler.
 
@@ -89,25 +245,40 @@ class HuggingFaceBackend:
         sampler: Optional[Sampler] = None,
         use_direct_attention: bool = True,
         use_direct_llama: bool = False,
+        use_direct_triton: bool = False,
         draft_model: Optional[Any] = None,
         direct_speculative_kv: bool = True,
         reuse_model_past: bool = False,
         append_model_past: bool = False,
         profile_stages: bool = False,
+        retained_arena_min_batch_size: int = 10_000,
     ) -> None:
         self.model = model
         self.cache = cache
         self.sampler = sampler or Sampler(strategy="greedy")
         self.use_direct_attention = use_direct_attention
         self.use_direct_llama = use_direct_llama
+        self.use_direct_triton = use_direct_triton
+        if self.use_direct_triton:
+            try:
+                import triton  # noqa: F401
+            except ImportError as error:
+                raise RuntimeError(
+                    "use_direct_triton requires the optional 'triton' dependency; "
+                    "install nanoserve[triton] in a supported Linux x86_64 environment"
+                ) from error
         self.draft_model = draft_model
         self.direct_speculative_kv = direct_speculative_kv
         self.reuse_model_past = reuse_model_past
         self.append_model_past = append_model_past
         self.profile_stages = profile_stages
+        if retained_arena_min_batch_size <= 0:
+            raise ValueError("retained_arena_min_batch_size must be positive")
+        self.retained_arena_min_batch_size = retained_arena_min_batch_size
         self._stage_seconds: Dict[str, float] = {}
         self._fresh_prefill_requests: set[str] = set()
-        self._model_past: Dict[str, LegacyPast | _RetainedPast] = {}
+        self._model_past: Dict[str, LegacyPast | _RetainedPast | _ArenaRetainedPast] = {}
+        self._retained_past_arena: Optional[_RetainedPastArena] = None
         self._retained_model_past_evictions = 0
         self._pending_speculative: Dict[
             str, Optional[Tuple[ModelBatchItem, Tuple[int, ...], LegacyPast]]
@@ -126,8 +297,10 @@ class HuggingFaceBackend:
         return sum(self._retained_past_bytes(past) for past in self._model_past.values())
 
     @staticmethod
-    def _retained_past_bytes(past: LegacyPast | _RetainedPast) -> int:
-        if isinstance(past, _RetainedPast):
+    def _retained_past_bytes(
+        past: LegacyPast | _RetainedPast | _ArenaRetainedPast,
+    ) -> int:
+        if isinstance(past, (_RetainedPast, _ArenaRetainedPast)):
             return past.allocated_bytes
         return sum(
             tensor.numel() * tensor.element_size()
@@ -235,6 +408,9 @@ class HuggingFaceBackend:
             self._fresh_prefill_requests.difference_update(item.request_id for item in batch)
             return direct_tokens
         first_decode = self._fresh_prefill_requests.intersection(item.request_id for item in batch)
+        use_shared_arena = len(batch) >= self.retained_arena_min_batch_size
+        if self.reuse_model_past and self.append_model_past and use_shared_arena:
+            self._promote_retained_batch_to_arena(batch)
         past_lengths = tuple(
             (
                 max(0, item.sequence_length - 1)
@@ -253,7 +429,7 @@ class HuggingFaceBackend:
                 past_by_request = []
                 for item, length in zip(batch, past_lengths):
                     retained = self._model_past.get(item.request_id)
-                    past = retained.view() if isinstance(retained, _RetainedPast) else retained
+                    past = retained.view() if hasattr(retained, "view") else retained
                     if past is None:
                         past = self._past_batch_from_cache((item,), (length,))[0]
                     else:
@@ -298,6 +474,7 @@ class HuggingFaceBackend:
             )
         if self.reuse_model_past:
             with self._measure_stage("cache_compaction"):
+                arena_updates: List[Tuple[_ArenaRetainedPast, LegacyPast, int]] = []
                 for row, item in enumerate(batch):
                     current = tuple(
                         (
@@ -307,7 +484,9 @@ class HuggingFaceBackend:
                         for keys, values in legacy_past
                     )
                     retained = self._model_past.get(item.request_id)
-                    if isinstance(retained, _RetainedPast):
+                    if isinstance(retained, _ArenaRetainedPast):
+                        arena_updates.append((retained, current, lengths[row]))
+                    elif isinstance(retained, _RetainedPast):
                         retained.append(current, lengths[row])
                     else:
                         compact_past = self._compact_past(
@@ -315,11 +494,20 @@ class HuggingFaceBackend:
                         )
                         if self.append_model_past:
                             capacity = lengths[row] + 1 + item.remaining_tokens
-                            self._model_past[item.request_id] = _RetainedPast(
-                                compact_past, capacity
+                            self._store_model_past(
+                                item,
+                                compact_past,
+                                capacity=capacity,
+                                use_arena=use_shared_arena,
                             )
                         else:
                             self._model_past[item.request_id] = compact_past
+                if arena_updates:
+                    if self._retained_past_arena is None:
+                        raise RuntimeError(
+                            "retained KV arena is unavailable for an arena-backed state"
+                        )
+                    self._retained_past_arena.append_batch(arena_updates)
         with self._measure_stage("cache_write"):
             sequence_ids = tuple(item.request_id for item in batch)
             start_positions = tuple(item.sequence_length for item in batch)
@@ -535,6 +723,8 @@ class HuggingFaceBackend:
                 scale=norm_factor,
                 current_keys=key,
                 current_values=value,
+                use_sdpa=not self.use_direct_triton,
+                use_triton=self.use_direct_triton,
             )
             attention_output = (
                 attention_output.permute(0, 2, 1, 3)
@@ -572,15 +762,16 @@ class HuggingFaceBackend:
                 for row, item in enumerate(batch)
             ]
         )
+        sequence_ids = tuple(item.request_id for item in batch)
+        start_positions = tuple(max(0, item.sequence_length - 1) for item in batch)
         for layer_idx, (keys, values) in enumerate(zip(current_keys, current_values)):
-            for row, item in enumerate(batch):
-                self.cache.write(
-                    item.request_id,
-                    layer_idx,
-                    max(0, item.sequence_length - 1),
-                    keys[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
-                    values[row, :, 0, :].unsqueeze(0).contiguous().to(self.cache.config.dtype),
-                )
+            self.cache.write_batch(
+                sequence_ids,
+                layer_idx,
+                start_positions,
+                keys.transpose(1, 2).contiguous().to(self.cache.config.dtype),
+                values.transpose(1, 2).contiguous().to(self.cache.config.dtype),
+            )
         return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
     def _decode_llama_paged(self, batch: Tuple[ModelBatchItem, ...]) -> Mapping[str, int]:
@@ -629,7 +820,8 @@ class HuggingFaceBackend:
                 scale=attention.head_dim**-0.5,
                 current_keys=key,
                 current_values=value,
-                use_sdpa=True,
+                use_sdpa=not self.use_direct_triton,
+                use_triton=self.use_direct_triton,
             )
             attention_output = (
                 attention_output.transpose(1, 2)
@@ -653,15 +845,16 @@ class HuggingFaceBackend:
                 for row, item in enumerate(batch)
             ]
         )
+        sequence_ids = tuple(item.request_id for item in batch)
+        start_positions = tuple(max(0, item.sequence_length - 1) for item in batch)
         for layer_idx, (keys, values) in enumerate(zip(current_keys, current_values)):
-            for row, item in enumerate(batch):
-                self.cache.write(
-                    item.request_id,
-                    layer_idx,
-                    max(0, item.sequence_length - 1),
-                    keys[row].permute(1, 0, 2).contiguous().to(self.cache.config.dtype),
-                    values[row].permute(1, 0, 2).contiguous().to(self.cache.config.dtype),
-                )
+            self.cache.write_batch(
+                sequence_ids,
+                layer_idx,
+                start_positions,
+                keys.transpose(1, 2).contiguous().to(self.cache.config.dtype),
+                values.transpose(1, 2).contiguous().to(self.cache.config.dtype),
+            )
         return {item.request_id: int(tokens[row].item()) for row, item in enumerate(batch)}
 
     def _pad_past(
@@ -721,7 +914,7 @@ class HuggingFaceBackend:
             legacy_past = self._as_legacy_past(outputs.past_key_values)
             self._write_new_kv(item, legacy_past, len(item.token_ids))
             if self.reuse_model_past:
-                self._store_model_past(item, legacy_past)
+                self._store_model_past(item, legacy_past, use_arena=False)
             return
 
         past_by_request = self._past_batch_from_cache(batch)
@@ -766,17 +959,50 @@ class HuggingFaceBackend:
             )
             self._write_new_kv(item, row_past, len(item.token_ids))
             if self.reuse_model_past:
-                self._store_model_past(item, row_past)
+                self._store_model_past(item, row_past, use_arena=False)
 
-    def _store_model_past(self, item: ModelBatchItem, past: LegacyPast) -> None:
+    def _store_model_past(
+        self,
+        item: ModelBatchItem,
+        past: LegacyPast,
+        capacity: Optional[int] = None,
+        use_arena: bool = True,
+    ) -> None:
         """Store model KV using either legacy tensors or append-only capacity."""
 
         if not self.append_model_past:
             self._model_past[item.request_id] = past
             return
         length = past[0][0].shape[2]
-        capacity = length + item.remaining_tokens
-        self._model_past[item.request_id] = _RetainedPast(past, capacity)
+        retained_capacity = length + item.remaining_tokens if capacity is None else capacity
+        if not use_arena:
+            self._model_past[item.request_id] = _RetainedPast(past, retained_capacity)
+            return
+        if self._retained_past_arena is None:
+            self._retained_past_arena = _RetainedPastArena(past, retained_capacity)
+        self._model_past[item.request_id] = self._retained_past_arena.reserve(
+            past, retained_capacity
+        )
+
+    def _promote_retained_batch_to_arena(self, batch: Tuple[ModelBatchItem, ...]) -> None:
+        """Migrate a high-concurrency retained batch into shared storage once."""
+
+        retained_states = [self._model_past.get(item.request_id) for item in batch]
+        if not retained_states or all(
+            isinstance(state, _ArenaRetainedPast) for state in retained_states
+        ):
+            return
+        if not all(isinstance(state, _RetainedPast) for state in retained_states):
+            return
+        first_state = cast(_RetainedPast, retained_states[0])
+        if self._retained_past_arena is None:
+            self._retained_past_arena = _RetainedPastArena(
+                first_state.view(), sum(state.capacity for state in retained_states)
+            )
+        for item, state in zip(batch, retained_states):
+            retained = cast(_RetainedPast, state)
+            arena_state = self._retained_past_arena.reserve(retained.view(), retained.capacity)
+            self._model_past[item.request_id] = arena_state
 
     @staticmethod
     def _as_legacy_past(
@@ -828,13 +1054,17 @@ class HuggingFaceBackend:
 
         self._fresh_prefill_requests.discard(request_id)
         self._pending_speculative.pop(request_id, None)
-        self._model_past.pop(request_id, None)
+        retained = self._model_past.pop(request_id, None)
+        if isinstance(retained, _ArenaRetainedPast):
+            retained.arena.release(retained)
 
     def evict_model_past(self, request_id: str) -> None:
         """Drop a live retained mirror; the authoritative paged cache remains intact."""
 
         if request_id in self._model_past:
-            self._model_past.pop(request_id)
+            retained = self._model_past.pop(request_id)
+            if isinstance(retained, _ArenaRetainedPast):
+                retained.arena.release(retained)
             self._retained_model_past_evictions += 1
 
     def _past_batch_from_cache(

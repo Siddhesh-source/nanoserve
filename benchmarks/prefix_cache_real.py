@@ -52,6 +52,7 @@ def _run_request(
     request_id: str,
     use_direct_attention: bool,
     use_direct_llama: bool,
+    use_direct_triton: bool,
 ) -> Tuple[float, int]:
     """Run one request and return TTFT and prompt tokens sent to prefill."""
 
@@ -62,6 +63,7 @@ def _run_request(
         cache,
         use_direct_attention=use_direct_attention,
         use_direct_llama=use_direct_llama,
+        use_direct_triton=use_direct_triton,
     )
     if cache.config.device != "cpu":
         torch.cuda.synchronize(cache.config.device)
@@ -82,6 +84,7 @@ def run_real_prefix_benchmark(
     repetitions: int = 3,
     use_direct_attention: bool = True,
     use_direct_llama: bool = False,
+    use_direct_triton: bool = False,
 ) -> List[Dict[str, float]]:
     """Run cold and warm requests against one real Hugging Face model."""
 
@@ -107,12 +110,19 @@ def run_real_prefix_benchmark(
         "warmup",
         use_direct_attention,
         use_direct_llama,
+        use_direct_triton,
     )
     rows = []
     for trial in range(1, repetitions + 1):
         cold_cache = _cache_for(model, device)
         cold_ttft, cold_prefill = _run_request(
-            model, cold_cache, prompt, f"cold-{trial}", use_direct_attention, use_direct_llama
+            model,
+            cold_cache,
+            prompt,
+            f"cold-{trial}",
+            use_direct_attention,
+            use_direct_llama,
+            use_direct_triton,
         )
         warm_cache = _cache_for(model, device)
         _run_request(
@@ -122,6 +132,7 @@ def run_real_prefix_benchmark(
             f"seed-{trial}",
             use_direct_attention,
             use_direct_llama,
+            use_direct_triton,
         )
         warm_ttft, warm_prefill = _run_request(
             model,
@@ -130,6 +141,7 @@ def run_real_prefix_benchmark(
             f"warm-{trial}",
             use_direct_attention,
             use_direct_llama,
+            use_direct_triton,
         )
         rows.append(
             {
@@ -157,6 +169,7 @@ def main() -> None:
     parser.add_argument("--prompt-tokens", type=int, default=32)
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--backend", choices=("direct", "generic"), default="direct")
+    parser.add_argument("--direct-triton", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("results"))
     args = parser.parse_args()
     rows = run_real_prefix_benchmark(
@@ -166,6 +179,7 @@ def main() -> None:
         args.repetitions,
         use_direct_attention=args.backend == "direct",
         use_direct_llama=args.backend == "direct",
+        use_direct_triton=args.direct_triton,
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     output = args.output_dir / "prefix_cache_real.csv"
