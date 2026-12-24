@@ -246,3 +246,20 @@ at 187-233 ms. The next optimization target is therefore `_compact_past` and
 These synchronized stage values are diagnostic; throughput ratios come from
 the same controlled real-model run. The 50% high-concurrency target remains
 open.
+
+## Phase 21 CUDA result: batched paged-KV writes
+
+The Phase 21 Kaggle run used the same TinyLlama/T4 matrix, retained model past,
+one warmup, and three measured repetitions. Medians were:
+
+| Concurrent requests | NanoServe tok/s | vLLM tok/s | NanoServe / vLLM | Cache compaction ms | Cache write ms | Cleanup |
+|---:|---:|---:|---:|---:|---:|:---:|
+| 1 | 28.10 | 45.72 | 61.5% | 7.78 | 28.03 | pass |
+| 4 | 66.05 | 151.47 | 43.6% | 33.21 | 29.44 | pass |
+| 16 | 153.78 | 318.71 | 48.2% | 134.84 | 32.46 | pass |
+| 32 | 198.79 | 400.77 | 49.6% | 268.01 | 35.35 | pass |
+
+The batched page write reduced the concurrency-32 cache-write stage from
+814.47 ms to 35.35 ms. The remaining high-concurrency cost is retained
+model-past compaction, which grows to 268.01 ms. The 50% target remains open:
+concurrency 4, 16, and 32 are still below the threshold.
