@@ -226,3 +226,23 @@ The Kaggle runner enables this flag for the Phase 20 matrix and writes
 for NanoServe only; vLLM's offline `LLM.generate` path remains aggregate-only.
 The next optimization decision will be based on the largest synchronized stage,
 then revalidated with the same 1/4/16/32 matrix and cleanup assertions.
+
+## Phase 20 CUDA stage attribution result
+
+The Phase 20 Kaggle run completed on the same Tesla T4/TinyLlama environment
+with one warmup and three measured repetitions:
+
+| Concurrent requests | NanoServe tok/s | vLLM tok/s | NanoServe / vLLM | Prefill ms | Reconstruction ms | Decode forward ms | Sampling ms | Cache write ms | Cleanup |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 1 | 29.19 | 47.27 | 61.8% | 38.57 | 2.21 | 187.29 | 1.09 | 25.04 | pass |
+| 4 | 59.51 | 146.10 | 40.7% | 152.02 | 8.83 | 230.22 | 1.80 | 100.04 | pass |
+| 16 | 118.72 | 324.56 | 36.6% | 289.10 | 30.76 | 228.42 | 4.52 | 405.62 | pass |
+| 32 | 141.48 | 442.28 | 32.0% | 471.75 | 59.60 | 232.56 | 8.33 | 814.47 | pass |
+
+Cache writes grow from 25.04 ms to 814.47 ms and become the largest measured
+backend stage at high concurrency. Decode forward remains comparatively flat
+at 187-233 ms. The next optimization target is therefore `_compact_past` and
+`_write_new_kv`, including per-request tensor materialization and block writes.
+These synchronized stage values are diagnostic; throughput ratios come from
+the same controlled real-model run. The 50% high-concurrency target remains
+open.
