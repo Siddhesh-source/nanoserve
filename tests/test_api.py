@@ -28,9 +28,7 @@ class FakeTokenizer:
 
     def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True):
         del tokenize, add_generation_prompt
-        return "\n".join(
-            f"{message['role']}: {message['content']}" for message in messages
-        )
+        return "\n".join(f"{message['role']}: {message['content']}" for message in messages)
 
     def encode(self, text, add_special_tokens=True):
         del add_special_tokens
@@ -82,9 +80,7 @@ def make_app(api_key="secret", namespace_resolver=None) -> FastAPI:
     service = InferenceService(
         model, "fake-model", max_batch_size=2, cache_blocks=16, prefill_budget_tokens=16
     )
-    return create_app(
-        service=service, api_key=api_key, namespace_resolver=namespace_resolver
-    )
+    return create_app(service=service, api_key=api_key, namespace_resolver=namespace_resolver)
 
 
 @pytest.mark.asyncio
@@ -183,9 +179,7 @@ async def test_invalid_trusted_namespace_fails_closed(namespace: Optional[str]) 
 
     app = make_app(namespace_resolver=lambda request: namespace)
     async with app.router.lifespan_context(app):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as http:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
             response = await http.post(
                 "/v1/chat/completions",
                 headers={"Authorization": "Bearer secret"},
@@ -210,9 +204,7 @@ async def test_namespace_resolver_failure_returns_service_unavailable() -> None:
 
     app = make_app(namespace_resolver=fail_resolver)
     async with app.router.lifespan_context(app):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as http:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
             response = await http.post(
                 "/v1/chat/completions",
                 headers={"Authorization": "Bearer secret"},
@@ -260,9 +252,7 @@ async def test_official_async_openai_client_receives_sse_stream() -> None:
 async def test_api_rejects_bad_key_and_unknown_model() -> None:
     app = make_app()
     async with app.router.lifespan_context(app):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             unauthorized = await client.get("/v1/models")
             unknown = await client.post(
                 "/v1/chat/completions",
@@ -283,9 +273,7 @@ async def test_api_rejects_bad_key_and_unknown_model() -> None:
 async def test_api_health_and_ready_endpoints() -> None:
     app = make_app()
     async with app.router.lifespan_context(app):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             health = await client.get("/health")
             ready = await client.get("/ready")
 
@@ -297,9 +285,7 @@ async def test_api_health_and_ready_endpoints() -> None:
 async def test_concurrent_http_requests_share_a_scheduler_batch() -> None:
     app = make_app()
     async with app.router.lifespan_context(app):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             payload = {
                 "model": "fake-model",
                 "messages": [{"role": "user", "content": "hello"}],
@@ -328,9 +314,7 @@ async def test_concurrent_http_requests_share_a_scheduler_batch() -> None:
 async def test_api_rejects_request_larger_than_configured_kv_capacity() -> None:
     app = make_app()
     async with app.router.lifespan_context(app):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": "Bearer secret"},
@@ -351,9 +335,7 @@ async def test_api_validation_errors_use_openai_error_envelope() -> None:
 
     app = make_app()
     async with app.router.lifespan_context(app):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": "Bearer secret"},
@@ -376,9 +358,7 @@ async def test_api_rejects_unsupported_stop_sequences_before_submission() -> Non
 
     app = make_app()
     async with app.router.lifespan_context(app):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": "Bearer secret"},
@@ -414,9 +394,7 @@ async def test_service_preserves_request_cache_namespace() -> None:
 
     service = make_app().state.service
     await service.start()
-    state = await service.submit(
-        (1, 2), 1, service.backend.sampler, namespace="tenant-a"
-    )
+    state = await service.submit((1, 2), 1, service.backend.sampler, namespace="tenant-a")
 
     assert state.namespace == "tenant-a"
     service._admit(state)
@@ -433,9 +411,7 @@ async def test_collect_releases_terminal_request_after_worker_error() -> None:
     await service.start()
     state = await service.submit((1, 2), 1, service.backend.sampler)
     state.terminal = True
-    await state.events.put(
-        _StreamEvent(done=True, finish_reason="error", error="backend failed")
-    )
+    await state.events.put(_StreamEvent(done=True, finish_reason="error", error="backend failed"))
 
     with pytest.raises(APIError, match="backend failed"):
         await service.collect(state)
@@ -506,6 +482,4 @@ def test_chat_template_failure_is_wrapped_as_api_error() -> None:
 
     app.state.service.model.tokenizer.apply_chat_template = fail_template
     with pytest.raises(APIError, match="template failed"):
-        _messages_to_tokens(
-            app.state.service.model, [ChatMessage(role="user", content="hello")]
-        )
+        _messages_to_tokens(app.state.service.model, [ChatMessage(role="user", content="hello")])

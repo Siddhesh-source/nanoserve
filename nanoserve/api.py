@@ -27,9 +27,7 @@ NamespaceResolver = Callable[[Request], str]
 class APIError(Exception):
     """An error rendered using the OpenAI error envelope."""
 
-    def __init__(
-        self, message: str, status_code: int = 400, code: str = "invalid_request_error"
-    ):
+    def __init__(self, message: str, status_code: int = 400, code: str = "invalid_request_error"):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
@@ -77,9 +75,7 @@ class ChatCompletionRequest(BaseModel):
             and self.max_completion_tokens is not None
             and self.max_tokens != self.max_completion_tokens
         ):
-            raise ValueError(
-                "max_tokens and max_completion_tokens must match when both are set"
-            )
+            raise ValueError("max_tokens and max_completion_tokens must match when both are set")
         if self.stop is not None:
             raise ValueError("stop sequences are not supported yet")
         return self
@@ -137,9 +133,7 @@ class InferenceService:
         if not isinstance(default_namespace, str) or not default_namespace.strip():
             raise ValueError("default_namespace must be a non-empty string")
         config = model.config
-        num_kv_heads = getattr(
-            config, "num_key_value_heads", config.num_attention_heads
-        )
+        num_kv_heads = getattr(config, "num_key_value_heads", config.num_attention_heads)
         cache = PagedKVCache(
             KVCacheConfig(
                 num_blocks=cache_blocks,
@@ -171,9 +165,7 @@ class InferenceService:
 
         if not self._started:
             self._started = True
-            self._worker = asyncio.create_task(
-                self._run_worker(), name="nanoserve-scheduler"
-            )
+            self._worker = asyncio.create_task(self._run_worker(), name="nanoserve-scheduler")
 
     async def stop(self) -> None:
         """Stop the worker and cancel requests still owned by the service."""
@@ -197,9 +189,7 @@ class InferenceService:
         """Queue one request for continuous-batched inference."""
 
         if not self._started:
-            raise APIError(
-                "The inference service is not ready", 503, "service_unavailable"
-            )
+            raise APIError("The inference service is not ready", 503, "service_unavailable")
         if len(prompt_tokens) + max_tokens > self.scheduler.cache.capacity_tokens:
             raise APIError(
                 "The requested prompt and generation limit exceed server KV capacity",
@@ -276,9 +266,7 @@ class InferenceService:
             )
         except Exception as exc:
             state.terminal = True
-            state.events.put_nowait(
-                _StreamEvent(done=True, finish_reason="error", error=str(exc))
-            )
+            state.events.put_nowait(_StreamEvent(done=True, finish_reason="error", error=str(exc)))
 
     async def _publish_worker_error(self, message: str) -> None:
         for state in self._requests.values():
@@ -319,11 +307,7 @@ class InferenceService:
                         done=True,
                         finish_reason=finish_reason,
                         usage=self._usage(state),
-                        error=(
-                            "inference failed"
-                            if phase == RequestPhase.FAILED.value
-                            else None
-                        ),
+                        error=("inference failed" if phase == RequestPhase.FAILED.value else None),
                     )
                 )
                 if state.consumer_done:
@@ -361,14 +345,10 @@ class InferenceService:
         }
 
 
-def _error_payload(
-    message: str, error_type: str, code: Optional[str] = None
-) -> Dict[str, Any]:
+def _error_payload(message: str, error_type: str, code: Optional[str] = None) -> Dict[str, Any]:
     """Build the stable OpenAI error envelope."""
 
-    return {
-        "error": {"message": message, "type": error_type, "param": None, "code": code}
-    }
+    return {"error": {"message": message, "type": error_type, "param": None, "code": code}}
 
 
 def _messages_to_tokens(model: Model, messages: List[ChatMessage]) -> Tuple[int, ...]:
@@ -382,9 +362,7 @@ def _messages_to_tokens(model: Model, messages: List[ChatMessage]) -> Tuple[int,
                 message_dicts, tokenize=False, add_generation_prompt=True
             )
         else:
-            rendered = "\n".join(
-                f"{message.role}: {message.content}" for message in messages
-            )
+            rendered = "\n".join(f"{message.role}: {message.content}" for message in messages)
     except Exception as exc:
         raise APIError(f"Unable to format chat messages: {exc}") from exc
     token_ids = tokenizer.encode(rendered, add_special_tokens=True)
@@ -397,9 +375,7 @@ def _sampler_for_request(request: ChatCompletionRequest) -> Sampler:
     """Create the configured per-request sampler."""
 
     if request.top_p != 1.0:
-        return Sampler(
-            strategy="top_p", temperature=request.temperature, top_p=request.top_p
-        )
+        return Sampler(strategy="top_p", temperature=request.temperature, top_p=request.top_p)
     if request.temperature != 0.0:
         return Sampler(strategy="temperature", temperature=request.temperature)
     return Sampler(strategy="greedy", temperature=0.0)
@@ -467,15 +443,11 @@ def create_app(
         )
 
     @app.exception_handler(RequestValidationError)
-    async def handle_validation_error(
-        _: Request, exc: RequestValidationError
-    ) -> JSONResponse:
+    async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
         message = "; ".join(error["msg"] for error in exc.errors())
         return JSONResponse(
             status_code=422,
-            content=_error_payload(
-                message, "invalid_request_error", "validation_error"
-            ),
+            content=_error_payload(message, "invalid_request_error", "validation_error"),
         )
 
     async def authorize(request: Request) -> None:
@@ -504,9 +476,7 @@ def create_app(
                 "service_unavailable",
             ) from exc
         if not isinstance(namespace, str) or not namespace.strip():
-            raise APIError(
-                "The authenticated cache namespace is invalid", 500, "server_error"
-            )
+            raise APIError("The authenticated cache namespace is invalid", 500, "server_error")
         return namespace.strip()
 
     @app.get("/health")
@@ -516,9 +486,7 @@ def create_app(
     @app.get("/ready")
     async def ready() -> Dict[str, Any]:
         if not service._started:
-            raise APIError(
-                "The inference service is not ready", 503, "service_unavailable"
-            )
+            raise APIError("The inference service is not ready", 503, "service_unavailable")
         return {"status": "ready", "model": service.model_name}
 
     @app.get("/v1/models")
@@ -540,9 +508,7 @@ def create_app(
     async def chat_completions(request: Request, payload: ChatCompletionRequest) -> Any:
         await authorize(request)
         if payload.model != service.model_name:
-            raise APIError(
-                f"The model `{payload.model}` does not exist", 404, "model_not_found"
-            )
+            raise APIError(f"The model `{payload.model}` does not exist", 404, "model_not_found")
         prompt_tokens = _messages_to_tokens(service.model, payload.messages)
         state = await service.submit(
             prompt_tokens,
@@ -580,8 +546,7 @@ def create_app(
                             finished = True
                             usage = (
                                 event.usage
-                                if payload.stream_options
-                                and payload.stream_options.include_usage
+                                if payload.stream_options and payload.stream_options.include_usage
                                 else None
                             )
                             yield _sse(
@@ -656,16 +621,10 @@ def create_app(
 def main() -> None:
     """Start the NanoServe HTTP server."""
 
-    parser = argparse.ArgumentParser(
-        description="Start the NanoServe OpenAI-compatible API"
-    )
+    parser = argparse.ArgumentParser(description="Start the NanoServe OpenAI-compatible API")
     parser.add_argument("--model", required=True)
-    parser.add_argument(
-        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
-    )
-    parser.add_argument(
-        "--dtype", choices=("float32", "float16", "bfloat16"), default="float16"
-    )
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--dtype", choices=("float32", "float16", "bfloat16"), default="float16")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--api-key", default=None)

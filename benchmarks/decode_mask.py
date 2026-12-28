@@ -43,9 +43,7 @@ def _vectorized_mask(lengths: List[int]) -> Tuple[torch.Tensor, torch.Tensor]:
     return mask, length_tensor.unsqueeze(1)
 
 
-def _run_case(
-    batch_size: int, repetitions: int, warmups: int
-) -> Dict[str, float | int]:
+def _run_case(batch_size: int, repetitions: int, warmups: int) -> Dict[str, float | int]:
     """Measure one deterministic batch-size case and verify exact equality."""
 
     lengths = [8 + ((index * 7) % 25) for index in range(batch_size)]
