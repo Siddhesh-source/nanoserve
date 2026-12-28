@@ -1,231 +1,111 @@
 # NanoServe
 
-> LLM serving engine implementing modern inference optimizations
+**An LLM serving engine built from scratch, to do on one small GPU what the big engines do in a datacenter.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://github.com/Siddhesh-source/nanoserve/actions/workflows/ci.yml/badge.svg)](https://github.com/Siddhesh-source/nanoserve/actions)
+Loading a language model is easy. Serving it to 32 people at once is the hard part: memory runs out, long prompts block short ones, and the GPU sits idle between requests. NanoServe takes on each of those problems with the ideas behind modern engines like vLLM, written in readable Python and PyTorch and measured at every step.
 
-NanoServe is an LLM inference engine implementing PagedAttention, continuous batching, prefix caching, and speculative decoding in Python and PyTorch. It serves small language models (0.5-1.5B parameters) through an OpenAI-compatible API.
+It speaks the OpenAI API, so an existing client works by changing one URL.
 
-## Features
+## The story in one table
 
-### Completed
+Profile the engine, find where the time goes, rebuild that part, measure again. That loop doubled NanoServe's throughput. These are the results with 32 concurrent requests, TinyLlama 1.1B on a Tesla T4:
 
-- [x] Hugging Face model loading for small causal language models
-- [x] Greedy decoding with token-for-token Hugging Face correctness checks
-- [x] Temperature, top-k, and top-p sampling
-- [x] 50+ diverse correctness prompts and multi-token generation tests
-- [x] Paged KV cache allocation and memory comparison benchmark
-- [x] Continuous batching scheduler and throughput comparison benchmark
-- [x] OpenAI-compatible `/v1/chat/completions` with JSON and SSE streaming
-- [x] Integrated API lifecycle, auth, health, model discovery, and cancellation tests
-- [x] GPT-NeoX direct paged-attention decode reference path
-- [x] Complete-block prefix KV caching with copy-on-write isolation
+| Step | NanoServe | Share of vLLM's speed |
+|---|---:|---:|
+| Core engine | 95.89 tok/s | 22.4% |
+| Keep the model's KV state between steps | 140.10 tok/s | 32.9% |
+| Write the KV cache in batches | **198.79 tok/s** | **49.6%** |
 
-### Planned
+**Twice the throughput, and already half the speed of vLLM, the industry benchmark, from an engine small enough to read.** The last step alone cut cache writes from 814 ms to 35 ms, a 23x drop.
 
-- Automated benchmark harness
-- Speculative decoding with draft model
-- Chunked prefill for long prompts
-- int8 weight quantization
-- Custom Triton kernels
-- Comparison benchmarks against vLLM
+## How it works
 
-## Installation
+Think of a busy restaurant with one kitchen:
+
+```
+ requests ──► API ──► Scheduler ──► Model ──► Sampler ──► streamed tokens
+                         │            ▲
+                         ▼            │
+                      Paged KV cache ─┘
+```
+
+| Idea | In plain words | What it brings |
+|---|---|---|
+| **Continuous batching** | A new guest sits down as soon as a chair is free, not when the whole table leaves | The batch is refilled at every step |
+| **Paged KV cache** | Memory is handed out in small blocks as a conversation grows, not reserved up front | 42 to 46% less reserved cache memory at 4 to 32 sequences |
+| **Prefix caching** | A shared opening, such as a system prompt, is computed once and reused | Lookup stays at 0.7 µs, even with 1,024 cached prefixes |
+| **Speculative decoding** | A small model guesses ahead and the large one checks the guesses | Greedy output matches the target model token for token |
+| **SLO-aware prefill** | Short prompts do not wait behind long ones | Median time to first token falls from 7.8 s to 1.8 s at 32 mixed requests |
+| **Fused Triton attention** | One GPU kernel reads the paged cache directly | 2.2x to 2.4x faster than the PyTorch SDPA path, per attention call |
+| **int8 weights** | The model is stored in fewer bits | 44% smaller, with perplexity within 0.4% on a small calibration set |
+
+## Built to be trusted
+
+- **Correct first.** Greedy output is compared with Hugging Face token by token on more than 50 prompts.
+- **Clean under pressure.** Requests are cancelled mid-generation in stress tests, and every cache block comes back.
+- **Tested.** 258 tests passed at 90.59% coverage in the latest recorded run.
+- **Private by design.** Cached prefixes are kept apart by trusted identity, so one caller cannot reuse another's.
+- **Evidence-led.** Every optimization has a [written report](docs/learning/optimization-reports/) with its measurements and the decision they led to.
+
+## Quick start
+
+Needs Python 3.10 or 3.11. A CUDA GPU is recommended; 4 GB is enough for TinyLlama.
 
 ```bash
 git clone https://github.com/Siddhesh-source/nanoserve.git
 cd nanoserve
-pip install -r requirements.txt
+pip install -e .
+python -m nanoserve.api --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 --device cuda
 ```
 
-For development:
-```bash
-pip install -e ".[dev]"
-pre-commit install
-```
-
-## Usage
-
-### Start Server
-
-```bash
-# Download model
-python scripts/download_model.py --model TinyLlama/TinyLlama-1.1B-Chat-v1.0
-
-# Start server (the model ID is also the API `model` value)
-python -m nanoserve.api \
-    --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
-    --device cuda \
-    --port 8000
-```
-
-### Client Examples
+Then talk to it with the client you already use:
 
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://localhost:8000/v1", api_key="dummy")
-
-response = client.chat.completions.create(
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="local")
+stream = client.chat.completions.create(
     model="TinyLlama/TinyLlama-1.1B-Chat-v1.0",
-    messages=[
-        {"role": "user", "content": "What is 2+2?"}
-    ],
-    stream=True
+    messages=[{"role": "user", "content": "Explain a KV cache in one line."}],
+    stream=True,
 )
-
-for chunk in response:
-    if chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="")
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="")
 ```
 
-Additional examples in `examples/`.
+| Server option | Default | Purpose |
+|---|---|---|
+| `--max-batch-size` | 4 | Requests that run together |
+| `--cache-blocks` | 1024 | Size of the paged KV cache |
+| `--prefill-budget-tokens` | 512 | Prompt tokens processed per step |
+| `--dtype` | `float16` | `float32`, `float16` or `bfloat16` |
+| `--api-key` | none | Require a key on requests |
 
-## Architecture
+The server runs the core engine. Switch on speculative decoding, int8, Triton attention and the fastest KV paths through the Python API and the benchmark scripts.
 
-```
-API Server (FastAPI)
-    ↓
-Scheduler
-  - Continuous batching
-  - Chunked prefill
-    ↓
-├─ KV Cache (paged blocks, prefix reuse)
-├─ Model (PyTorch, optional Triton kernels)
-└─ Sampler (greedy, top-p, speculative)
-```
+## Find your way around
 
-The scheduler dynamically admits and removes sequences every step. The paged KV cache uses fixed-size blocks instead of contiguous tensors, reducing memory fragmentation. Prefix caching reuses blocks for repeated prompt prefixes.
+| Path | What is inside |
+|---|---|
+| `nanoserve/engine/` | Scheduler and model backend, the heart of the engine |
+| `nanoserve/cache.py` | Paged KV cache, prefix reuse and eviction |
+| `nanoserve/speculative.py` | Draft-and-verify decoding |
+| `nanoserve/triton_attention.py` | Fused GPU attention kernel |
+| `nanoserve/quantization.py` | int8 backends |
+| `nanoserve/api.py` | OpenAI-compatible server with streaming |
+| `benchmarks/` | A script for every measurement above |
 
-Detailed architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+## Results and method
 
-## Benchmarking
+Every number here comes from a recorded run with its hardware, workload and method: [vLLM comparison](docs/benchmarks/vllm-comparison.md), [paged cache](docs/benchmarks/paged-kv-cache.md), [prefix cache](docs/benchmarks/prefix-cache-optimization.md), [prefill scheduling](docs/benchmarks/slo-adaptive-prefill.md), [Triton attention](docs/benchmarks/fused-paged-attention.md), [quantization](docs/benchmarks/weight-quantization.md). The T4 is used for the vLLM comparison and an RTX 3050 laptop GPU for scheduling, attention and int8.
+
+For the design, read the [architecture guide](docs/ARCHITECTURE.md). To run the tests:
 
 ```bash
-make benchmark
-
-# Phase 2: paged versus naive KV memory
-make memory-benchmark
-
-# Phase 3: continuous versus static batching
-make throughput-benchmark
-```
-
-Generates:
-- `results/correctness.txt` - Token-by-token comparison with Hugging Face
-- `results/throughput.png` - Tokens/second at varying concurrency
-- `results/latency.png` - TTFT and per-token latency
-- `results/memory.png` - GPU memory usage
-- `results/paged_kv_memory.png` - Paged versus naive KV storage
-- `results/continuous_batching_throughput.png` - Continuous versus static batching
-- `results/vllm_comparison.png` - Head-to-head with vLLM
-
-Methodology: [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
-
-## Testing
-
-```bash
-# Run all tests
+pip install -e ".[dev]"
 pytest
-
-# With coverage
-pytest --cov=nanoserve --cov-report=html
-
-# Specific test suites
-pytest tests/test_correctness.py
-pytest tests/test_performance.py -v
 ```
-
-Target: >90% coverage on core modules (`model`, `cache`, `scheduler`, `sampling`).
-
-## Configuration
-
-Server options:
-```bash
-python -m nanoserve.api \
-    --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
-    --port 8000 \
-    --max-batch-size 32 \
-    --block-size 16 \
-    --gpu-memory-utilization 0.9
-```
-
-See `python -m nanoserve.api --help` for all options.
-
-The API supports `max_tokens` or `max_completion_tokens`, greedy decoding by
-default, temperature/top-p sampling, `stream_options.include_usage`, bearer
-authentication with `--api-key`, `GET /health`, `GET /ready`, and
-`GET /v1/models`. Unsupported features return an OpenAI-style error envelope
-instead of being silently ignored.
-
-## Project Structure
-
-```
-nanoserve/
-├── nanoserve/           # Core package
-│   ├── model.py         # Model loading and forward pass
-│   ├── cache.py         # Paged KV cache
-│   ├── scheduler.py     # Continuous batching scheduler
-│   ├── sampling.py      # Sampling strategies
-│   ├── api.py           # FastAPI server
-│   └── benchmark.py     # Benchmark utilities
-├── tests/               # Test suite
-├── benchmarks/          # Benchmark scripts
-├── examples/            # Usage examples
-├── docs/                # Documentation
-└── scripts/             # Utility scripts
-```
-
-## Requirements
-
-- Python 3.10 or 3.11
-- PyTorch 2.7.1 (see the dependency policy for CPU/CUDA wheels)
-- CUDA 11.8+ (for GPU inference)
-- 16GB+ VRAM recommended
-
-## Documentation
-
-- [Dependency policy and tested versions](docs/DEPENDENCIES.md)
-- [Architecture](docs/ARCHITECTURE.md) - System design and components
-- [Benchmarks](docs/BENCHMARKS.md) - Performance methodology
-- [OpenAI API phase](docs/phase-5-openai-api.md) - API contract and examples
-- [Modular engine phase](docs/phase-7-modular-engine.md) - Ownership map and migration rationale
-- [API Reference](docs/API.md) - REST API specification
-- [Contributing](CONTRIBUTING.md) - Contribution guidelines
-
-## Technical Highlights
-
-**Paged KV Cache**: Fixed-size blocks (16 tokens) with block tables per sequence. Reduces memory fragmentation compared to contiguous allocation.
-
-**Continuous Batching**: Dynamic admission control. Sequences enter and exit the batch every step rather than fixed batching windows.
-
-**Prefix Caching**: Hash-based prefix matching. Reuses cached blocks for repeated system prompts, reducing time to first token.
-
-**Speculative Decoding**: Small draft model proposes multiple tokens in parallel. Main model verifies in a single forward pass, maintaining output quality.
-
-## Implementation References
-
-Based on techniques from:
-- vLLM: PagedAttention and continuous batching
-- SGLang: Structured generation patterns
-- TGI: Production serving architecture
-
-## Papers
-
-- [Efficient Memory Management for Large Language Model Serving with PagedAttention](https://arxiv.org/abs/2309.06180)
-- [Fast Inference from Transformers via Speculative Decoding](https://arxiv.org/abs/2211.17192)
-- [FlashAttention: Fast and Memory-Efficient Exact Attention](https://arxiv.org/abs/2205.14135)
-- [Orca: A Distributed Serving System for Transformer-Based Generative Models](https://www.usenix.org/conference/osdi22/presentation/yu)
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
-
-## Acknowledgments
-
-- vLLM Team for PagedAttention and continuous batching innovations
-- Hugging Face for model hub and transformers library
-- Triton for accessible GPU kernel programming
-- FastAPI for async server framework
+[MIT](LICENSE)
